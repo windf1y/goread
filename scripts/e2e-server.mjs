@@ -8,7 +8,8 @@ const dataDir = path.resolve(root, process.env.E2E_DATA_DIR || 'data/e2e');
 fs.rmSync(dataDir, { recursive: true, force: true });
 
 process.env.DATA_DIR = dataDir;
-process.env.CLIENT_DIR = path.join(root, 'dist', 'client');
+// Deliberately do not override CLIENT_DIR: the E2E suite must exercise the
+// server's own default resolution of <project root>/dist/client.
 process.env.PORT = process.env.E2E_PORT || '8790';
 process.env.HOST = '127.0.0.1';
 process.env.NODE_ENV = 'production';

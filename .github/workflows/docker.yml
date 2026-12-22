@@ -55,7 +55,14 @@ jobs:
           echo "health: $health"
           grep -q '"maxUploadMb":100' <<< "$health" || fail "health JSON missing maxUploadMb=100: $health"
           curl -fsS http://127.0.0.1:8787/ -o /tmp/index.html || fail "GET / failed"
-          grep -q 'GoRead' /tmp/index.html || fail "root HTML has no GoRead marker (bytes: $(wc -c < /tmp/index.html))"
+          # The API-only fallback text also contains "GoRead", so require the
+          # real built SPA shell and verify a hashed JS bundle is downloadable.
+          grep -q 'id="root"' /tmp/index.html || fail "root is not the built SPA shell (bytes: $(wc -c < /tmp/index.html); body: $(head -c 160 /tmp/index.html))"
+          asset_path=$(grep -o '/assets/[^"]*\.js' /tmp/index.html | head -n 1 || true)
+          [ -n "$asset_path" ] || fail "built index.html references no JS asset"
+          asset_code=$(curl -sS -o /tmp/app.js -w '%{http_code}' "http://127.0.0.1:8787$asset_path") || fail "frontend JS request failed"
+          [ "$asset_code" = "200" ] || fail "frontend JS asset $asset_path status $asset_code"
+          grep -q 'GoRead' /tmp/index.html || fail "root HTML has no GoRead marker"
           cmap_code=$(curl -sS -o /tmp/cmap -w '%{http_code}' http://127.0.0.1:8787/pdfjs/cmaps/UniGB-UCS2-H.bcmap) || fail "cmap request failed"
           [ "$cmap_code" = "200" ] || fail "PDF.js CMAP status $cmap_code, bytes $(wc -c < /tmp/cmap)"
           manifest_code=$(curl -sS -o /tmp/manifest -w '%{http_code}' http://127.0.0.1:8787/manifest.webmanifest) || fail "manifest request failed"

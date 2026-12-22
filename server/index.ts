@@ -1,10 +1,16 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createApp } from './app';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
-// Both dist/server/index.js and server/index.ts resolve clientDir relative to project root.
-const projectRoot = path.resolve(here, '..');
+// In development `here` is <root>/server; in the built bundle it is
+// <root>/dist/server. Find the directory containing package.json so both modes
+// resolve `dist/client` and `data` against the real project root.
+const projectRoot =
+  [path.resolve(here, '..'), path.resolve(here, '..', '..')].find((candidate) =>
+    fs.existsSync(path.join(candidate, 'package.json')),
+  ) ?? path.resolve(here, '..');
 const clientDir = process.env.CLIENT_DIR || path.join(projectRoot, 'dist', 'client');
 const dataDir = process.env.DATA_DIR || path.join(projectRoot, 'data');
 const port = Number(process.env.PORT || 8787);
