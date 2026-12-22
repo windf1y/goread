@@ -3,14 +3,12 @@ import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   ArrowRight,
   BookOpen,
-  Bookmark,
   CheckCircle2,
   LibraryBig,
   LayoutGrid,
   List,
   RefreshCw,
   Search,
-  Sparkles,
   Upload,
   X,
 } from 'lucide-react';
@@ -23,10 +21,8 @@ import { useApp } from '../context/AppContext';
 import {
   bookPercentLabel,
   cn,
-  formatCount,
   formatLabel,
   formatWords,
-  quoteText,
   relativeTime,
   STATUS_LABELS,
 } from '../utils';
@@ -84,24 +80,11 @@ function ContinueHero({
   return (
     <section className="hero-card" aria-label="继续阅读">
       <div className="hero-glow hero-glow-a" />
-      <div className="hero-glow hero-glow-b" />
-      <div className="hero-grid-lines" aria-hidden="true" />
       <div className="hero-copy">
-        <div className="hero-eyebrow">
-          <span className="hero-eyebrow-dot" />
-          {hasStarted ? '继续上次的阅读' : '从这本书开始'}
-          <span className="hero-eyebrow-sep">/</span>
-          {formatLabel(book.format)}
-        </div>
-        <h2 className="hero-title">{book.title}</h2>
         <p className="hero-meta">
           <span>{book.author || '佚名'}</span>
-          {book.chaptersCount > 0 && (
-            <>
-              <i />
-              <span>共 {book.chaptersCount} 章</span>
-            </>
-          )}
+          <i />
+          <span>{formatLabel(book.format)}</span>
           {book.wordCount > 0 && (
             <>
               <i />
@@ -109,18 +92,12 @@ function ContinueHero({
             </>
           )}
         </p>
-        {book.description ? (
-          <p className="hero-desc">{quoteText(book.description, 96)}</p>
-        ) : (
-          <p className="hero-desc hero-desc-poetic">
-            {hasStarted ? '书页停在离开的地方，故事正等你回来。' : '找一个安静的角落，翻开第一页。'}
-          </p>
-        )}
+        <h2 className="hero-title">{book.title}</h2>
         <div className="hero-progress">
           <div className="hero-progress-top">
             <span className="hero-progress-label">{bookPercentLabel(book)}</span>
             <span className="hero-progress-time">
-              {book.lastReadAt ? `上次阅读 · ${relativeTime(book.lastReadAt)}` : '尚未开始'}
+              {book.lastReadAt ? relativeTime(book.lastReadAt) : '尚未开始'}
             </span>
           </div>
           <div className="progress-track hero-progress-track">
@@ -134,27 +111,15 @@ function ContinueHero({
             <ArrowRight size={16} />
           </button>
           <button type="button" className="btn btn-hero-ghost" onClick={onDetail}>
-            查看详情
+            详情
           </button>
         </div>
       </div>
       <div className="hero-art">
-        <div className="hero-orbit hero-orbit-one" />
-        <div className="hero-orbit hero-orbit-two" />
         <button type="button" className="hero-book-button" onClick={onRead} aria-label={`${cta}：${book.title}`}>
           <div className="hero-book-shadow" />
           <BookCover book={book} className="hero-book-cover" eager />
-          <span className="hero-book-ribbon">
-            <Bookmark size={13} fill="currentColor" />
-            正在阅读
-          </span>
         </button>
-        <div className="hero-art-caption">
-          <span>NO.</span>
-          {String(book.chaptersCount || 1).padStart(2, '0')}
-          <i />
-          <span>{new Date(book.addedAt).getFullYear()}</span>
-        </div>
       </div>
     </section>
   );
@@ -162,55 +127,16 @@ function ContinueHero({
 
 function EmptyLibraryHero({ onUpload }: { onUpload: () => void }) {
   return (
-    <section className="empty-hero">
-      <div className="empty-hero-copy">
-        <div className="eyebrow">YOUR PRIVATE LIBRARY</div>
-        <h2 className="empty-hero-title">
-          把第一本小说，
-          <br />
-          放进自己的书房。
-        </h2>
-        <p className="empty-hero-text">
-          上传你收藏的电子书，墨读会提取目录、封面与正文。所有文件与阅读记录都保存在你的服务器上，手机、平板和电脑打开同一个地址，就能接着上次的进度继续读。
-        </p>
-        <div className="empty-hero-actions">
-          <button type="button" className="btn btn-primary btn-lg" onClick={onUpload}>
-            <Upload size={18} />
-            上传第一本书
-          </button>
-          <span className="empty-hero-hint">支持 8 种电子书格式 · 重复文件自动识别</span>
-        </div>
-        <div className="empty-hero-formats">
-          <span>支持格式</span>
-          {BOOK_FORMATS.map((format) => (
-            <b key={format}>{format === 'md' ? 'MD' : formatLabel(format)}</b>
-          ))}
-        </div>
+    <section className="library-empty">
+      <div className="library-empty-icon">
+        <BookOpen size={30} />
       </div>
-      <div className="empty-hero-art" aria-hidden="true">
-        <div className="empty-art-glow" />
-        <div className="empty-book empty-book-one">
-          <span className="empty-book-series">墨读藏书 · 01</span>
-          <strong>山海之间</strong>
-          <em>散文集</em>
-          <small>GOREAD LIBRARY</small>
-        </div>
-        <div className="empty-book empty-book-two">
-          <span className="empty-book-series">墨读藏书 · 02</span>
-          <strong>夜航船</strong>
-          <em>小说</em>
-          <small>GOREAD LIBRARY</small>
-        </div>
-        <div className="empty-book empty-book-three">
-          <span className="empty-book-series">墨读藏书 · 03</span>
-          <strong>拾光记</strong>
-          <em>故事集</em>
-          <small>GOREAD LIBRARY</small>
-        </div>
-        <div className="empty-art-spark empty-art-spark-one">✦</div>
-        <div className="empty-art-spark empty-art-spark-two">✦</div>
-        <div className="empty-art-caption">READ SLOWLY · LIVE DEEPLY</div>
-      </div>
+      <h2>书架空着</h2>
+      <button type="button" className="btn btn-primary btn-lg" onClick={onUpload}>
+        <Upload size={18} />
+        上传第一本书
+      </button>
+      <p>{BOOK_FORMATS.map((format) => (format === 'md' ? 'MD' : formatLabel(format))).join(' · ')}</p>
     </section>
   );
 }
@@ -313,7 +239,7 @@ function BookListItem({
           <span className="format-pill">{formatLabel(book.format)}</span>
         </div>
         <p className="book-row-author">{book.author || '佚名'}</p>
-        <p className="book-row-desc">{book.description || '暂无简介。打开书籍详情可以补充作者与内容简介。'}</p>
+        {book.description && <p className="book-row-desc">{book.description}</p>}
         <div className="book-row-facts">
           {book.chaptersCount > 0 && <span>{book.chaptersCount} 章</span>}
           {book.wordCount > 0 && <span>{formatWords(book.wordCount)}</span>}
@@ -419,8 +345,6 @@ export function LibraryPage() {
     return result;
   }, [books]);
 
-  const totalWords = useMemo(() => books.reduce((sum, book) => sum + book.wordCount, 0), [books]);
-
   const filteredBooks = useMemo(() => {
     const needle = q.trim().toLowerCase();
     const list = books.filter((book) => {
@@ -450,13 +374,7 @@ export function LibraryPage() {
   return (
     <div className="library-page">
       <PageHeader
-        eyebrow="MY LIBRARY · 私人书房"
         title="我的书架"
-        description={
-          books.length > 0
-            ? `这里安放着 ${books.length} 本书，以及 ${formatCount(totalWords)} 字等待相遇的故事。`
-            : '一方只属于你的安静角落，收藏故事，也收藏读过的时光。'
-        }
         actions={
           books.length > 0 ? (
             <button type="button" className="btn btn-primary btn-lg upload-cta" onClick={() => setUploadOpen(true)}>
@@ -489,48 +407,6 @@ export function LibraryPage() {
               onDetail={() => navigate(`/book/${heroBook.id}`)}
             />
           )}
-
-          <div className="library-metrics" aria-label="藏书概览">
-            <div className="metric-item">
-              <span className="metric-icon metric-icon-clay">
-                <LibraryBig size={18} />
-              </span>
-              <div>
-                <b>{books.length}</b>
-                <span>本藏书</span>
-              </div>
-            </div>
-            <div className="metric-divider" />
-            <div className="metric-item">
-              <span className="metric-icon metric-icon-sage">
-                <Sparkles size={18} />
-              </span>
-              <div>
-                <b>{totalWords > 0 ? formatCount(totalWords) : '—'}</b>
-                <span>总字数</span>
-              </div>
-            </div>
-            <div className="metric-divider" />
-            <div className="metric-item">
-              <span className="metric-icon metric-icon-gold">
-                <CheckCircle2 size={18} />
-              </span>
-              <div>
-                <b>{counts.finished ?? 0}</b>
-                <span>本已读完</span>
-              </div>
-            </div>
-            <div className="metric-divider" />
-            <div className="metric-item">
-              <span className="metric-icon metric-icon-ink">
-                <BookOpen size={18} />
-              </span>
-              <div>
-                <b>{counts.reading ?? 0}</b>
-                <span>本正在读</span>
-              </div>
-            </div>
-          </div>
 
           <section className="shelf" aria-label="全部藏书">
             <div className="shelf-head">
@@ -633,7 +509,6 @@ export function LibraryPage() {
                   <Search size={24} />
                 </div>
                 <h3>没有找到符合条件的书</h3>
-                <p>换一个关键词，或清除筛选条件再看看。</p>
                 <button type="button" className="btn btn-secondary" onClick={clearFilters}>
                   <X size={15} /> 清除筛选
                 </button>

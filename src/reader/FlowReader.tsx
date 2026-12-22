@@ -39,9 +39,11 @@ import type {
   SyncEvent,
 } from '../../shared/types';
 import { ApiError, api } from '../api';
+import { hydrateChapterImages } from '../cache/localStore';
 import { useApp } from '../context/AppContext';
 import { cn, formatPercent, isTypingTarget, localDay } from '../utils';
 import { BookmarksPanel, type ReaderLocation } from './BookmarksPanel';
+import { readDirtyLocalProgress } from './progressCache';
 import { ReaderSettingsPanel } from './ReaderSettingsPanel';
 import { useProgressSaver, type SaveState } from './useProgressSaver';
 import { useWakeLock } from './useWakeLock';
@@ -71,6 +73,20 @@ function parseInitialLocation(book: BookDetail, atParam: string | null): { chapt
       if (Number.isInteger(chapter) && chapter >= 0 && chapter < total) return { chapter, fraction };
     }
   }
+  // An unacknowledged local position is newer than the server snapshot (the
+  // tab may have been closed while offline). Resume there and let the initial
+  // save below push it back to the server.
+  const local = readDirtyLocalProgress(book.id);
+  if (
+    local &&
+    typeof local.chapterIndex === 'number' &&
+    typeof local.fraction === 'number' &&
+    Number.isFinite(local.chapterIndex) &&
+    Number.isFinite(local.fraction)
+  ) {
+    const chapter = Math.min(Math.max(0, Math.round(local.chapterIndex)), Math.max(0, total - 1));
+    return { chapter, fraction: clamp01(local.fraction) };
+  }
   const chapter = Math.min(Math.max(0, book.currentChapter), Math.max(0, total - 1));
   return { chapter, fraction: clamp01(book.currentFraction) };
 }
@@ -99,9 +115,9 @@ function highlightSnippet(snippet: string, query: string): ReactNode {
 }
 
 function SaveBadge({ state }: { state: SaveState }) {
-  const text = state === 'saving' ? '保存中' : state === 'error' ? '重试中' : '已同步';
+  const text = state === 'saving' ? '同步中' : state === 'error' ? '重试中' : '已同步';
   return (
-    <span className={cn('reader-save-badge', `is-${state}`)} title="阅读进度保存在服务器并同步到其他设备">
+    <span className={cn('reader-save-badge', `is-${state}`)} title="已保存到本地并同步">
       {state === 'saving' ? (
         <LoaderCircle size={14} className="spin" />
       ) : state === 'error' ? (
@@ -117,17 +133,7 @@ function SaveBadge({ state }: { state: SaveState }) {
 function ChapterHeading({ chapter, index, total }: { chapter: Chapter; index: number; total: number }) {
   return (
     <header className="chapter-heading">
-      <div className="chapter-heading-kicker">
-        <span>第 {index + 1} 章</span>
-        <i />
-        <span>共 {total} 章</span>
-      </div>
       <h1 className="chapter-heading-title">{chapter.title}</h1>
-      <div className="chapter-heading-ornament">
-        <span />
-        <b>✦</b>
-        <span />
-      </div>
     </header>
   );
 }
@@ -263,8 +269,7 @@ function SearchPanel({
           <div className="panel-empty-icon">
             <Search size={24} />
           </div>
-          <h4>在字里行间找到那一句</h4>
-          <p>输入人名、地名或记得的片段，墨读会搜索整本书的章节标题与正文。</p>
+          <h4>搜索全书</h4>
         </div>
       ) : searched && !loading && results.length === 0 ? (
         <div className="panel-empty search-panel-empty">
@@ -272,7 +277,6 @@ function SearchPanel({
             <Search size={22} />
           </div>
           <h4>没有找到“{query.trim()}”</h4>
-          <p>试试更短的关键词，或检查是否有错别字。</p>
         </div>
       ) : error ? (
         <div className="panel-empty search-panel-empty">
@@ -283,9 +287,9 @@ function SearchPanel({
         <>
           <div className="search-result-summary">
             {truncated ? (
-              <>匹配的章节较多，仅显示前 {results.length} 个章节（共 <b>{totalHits}</b> 处）· 请输入更精确的关键词</>
+              <>仅显示前 {results.length} 章（共 <b>{totalHits}</b> 处），请缩小关键词范围</>
             ) : (
-              <>找到 <b>{totalHits}</b> 处匹配，分布在 {results.length} 个章节</>
+              <><b>{totalHits}</b> 处匹配 · {results.length} 章</>
             )}
           </div>
           <div className="search-result-list">
@@ -309,7 +313,7 @@ function SearchPanel({
         </>
       ) : loading ? (
         <div className="panel-loading">
-          <LoaderCircle size={18} className="spin" /> 正在检索整本书…
+          <LoaderCircle size={18} className="spin" /> 搜索中…
         </div>
       ) : null}
     </div>
@@ -366,6 +370,7 @@ export function FlowReader({ book }: { book: BookDetail }) {
   const programmaticUntilRef = useRef(0);
   const lastUiTickRef = useRef(0);
   const initialSavedRef = useRef(false);
+  const pendingAnchorRef = useRef<string | null>(null);
 
   useWakeLock(prefs.keepScreenAwake);
 
@@ -395,9 +400,14 @@ export function FlowReader({ book }: { book: BookDetail }) {
     setLayout(resetLayout);
     api
       .getChapter(book.id, chapterIndex)
-      .then(({ chapter: loaded }) => {
+      .then(async ({ chapter: loaded }) => {
         if (cancelled || seq !== requestSeqRef.current) return;
-        setChapter(loaded);
+        // Swap illustrations that already live in IndexedDB for instant blob
+        // URLs before the chapter is mounted, so opening a book again doesn't
+        // re-download (or flash) its images.
+        const html = await hydrateChapterImages(loaded.html).catch(() => loaded.html);
+        if (cancelled || seq !== requestSeqRef.current) return;
+        setChapter({ ...loaded, html });
         setLoadingChapter(false);
       })
       .catch((err) => {
@@ -419,7 +429,7 @@ export function FlowReader({ book }: { book: BookDetail }) {
         chapterIndex: chapterIndexRef.current,
         fraction: Number(currentFractionRef.current.toFixed(4)),
       },
-      420,
+      120,
     );
   }, [chapter, queueSave]);
 
@@ -430,6 +440,7 @@ export function FlowReader({ book }: { book: BookDetail }) {
     (targetChapter: number, targetFraction: number, opts: { save?: boolean } = {}) => {
       const idx = Math.min(total - 1, Math.max(0, Math.round(targetChapter)));
       const frac = clamp01(targetFraction);
+      pendingAnchorRef.current = null;
       const sameChapter = idx === chapterIndexRef.current;
       chapterIndexRef.current = idx;
       currentFractionRef.current = frac;
@@ -441,7 +452,7 @@ export function FlowReader({ book }: { book: BookDetail }) {
         setChapterIndex(idx);
       }
       if (opts.save !== false) {
-        queueSave({ chapterIndex: idx, fraction: Number(frac.toFixed(4)) }, 500);
+        queueSave({ chapterIndex: idx, fraction: Number(frac.toFixed(4)) }, 160);
       }
     },
     [queueSave, total],
@@ -454,7 +465,7 @@ export function FlowReader({ book }: { book: BookDetail }) {
     setCompleted(true);
     currentFractionRef.current = 1;
     setDisplayFraction(1);
-    queueSave({ chapterIndex: total - 1, fraction: 1, finished: true }, 120);
+    queueSave({ chapterIndex: total - 1, fraction: 1, finished: true }, 100);
   }, [queueSave, total]);
 
   const goNextChapter = useCallback(() => {
@@ -487,11 +498,77 @@ export function FlowReader({ book }: { book: BookDetail }) {
       setDisplayFraction(frac);
       queueSave(
         { chapterIndex: chapterIndexRef.current, fraction: Number(frac.toFixed(4)) },
-        480,
+        180,
       );
     },
     [queueSave],
   );
+
+  /**
+   * Jump to an element id inside the mounted chapter. Works for both the
+   * column-translated paged layout and the native scroll container, and is
+   * also used after following cross-document EPUB footnote links.
+   */
+  const locateAnchor = useCallback(
+    (anchor: string): boolean => {
+      const root = contentRef.current;
+      if (!root || !anchor) return false;
+      let element: HTMLElement | null = null;
+      try {
+        element =
+          root.querySelector<HTMLElement>(`[id="${CSS.escape(anchor)}"]`) ??
+          root.querySelector<HTMLElement>(`a[name="${CSS.escape(anchor)}"]`);
+      } catch {
+        return false;
+      }
+      if (!element) return false;
+      if (prefs.readingMode === 'paged') {
+        const win = windowRef.current;
+        if (!win) return false;
+        // Measure from the live DOM: when a freshly loaded chapter commits,
+        // React's passive effect can run before the async layout state update
+        // is observable, while CSS columns are already in their final shape.
+        const width = Math.floor(win.clientWidth);
+        if (width < 40) return false;
+        const gap = width < 620 ? 30 : 56;
+        const pagesTotal = Math.max(1, Math.round((root.scrollWidth + gap) / (width + gap)));
+        if (pagesTotal <= 1) return true;
+        const winRect = win.getBoundingClientRect();
+        const elementRect = element.getBoundingClientRect();
+        const currentOffset = pageIndexRef.current * (width + gap);
+        const column = Math.floor((elementRect.left - winRect.left + currentOffset + 1) / (width + gap));
+        setPagedPage(Math.min(pagesTotal - 1, Math.max(0, column)));
+      } else {
+        element.scrollIntoView({ block: 'center', behavior: 'auto' });
+        const viewport = scrollRef.current;
+        if (viewport) {
+          const max = Math.max(0, viewport.scrollHeight - viewport.clientHeight);
+          const frac = max > 1 ? clamp01(viewport.scrollTop / max) : 0;
+          programmaticUntilRef.current = performance.now() + 180;
+          currentFractionRef.current = frac;
+          setDisplayFraction(frac);
+          queueSave(
+            { chapterIndex: chapterIndexRef.current, fraction: Number(frac.toFixed(4)) },
+            180,
+          );
+        }
+      }
+      return true;
+    },
+    [prefs.readingMode, queueSave, setPagedPage],
+  );
+
+  // A footnote link may point into another spine document. Once that chapter
+  // is mounted and its columns are measured, continue to the referenced note.
+  useEffect(() => {
+    if (loadingChapter || !chapter || !pendingAnchorRef.current) return;
+    const anchor = pendingAnchorRef.current;
+    const frame = window.requestAnimationFrame(() => {
+      if (pendingAnchorRef.current !== anchor) return;
+      if (locateAnchor(anchor)) pendingAnchorRef.current = null;
+    });
+    return () => window.cancelAnimationFrame(frame);
+  }, [chapter, layout.total, layout.width, loadingChapter, locateAnchor]);
 
   const nextReadingPage = useCallback(() => {
     const pagesTotal = layoutRef.current.total;
@@ -714,7 +791,7 @@ export function FlowReader({ book }: { book: BookDetail }) {
     }
     queueSave(
       { chapterIndex: chapterIndexRef.current, fraction: Number(frac.toFixed(4)) },
-      620,
+      420,
     );
   }, [prefs.readingMode, queueSave]);
 
@@ -827,18 +904,34 @@ export function FlowReader({ book }: { book: BookDetail }) {
 
   useEffect(() => {
     const previous = document.title;
-    document.title = chapter ? `${chapter.title} · ${liveBook.title} - 墨读` : `${liveBook.title} - 墨读`;
+    document.title = chapter ? `${chapter.title} · ${liveBook.title} - 灯下` : `${liveBook.title} - 灯下`;
     return () => {
-      document.title = previous || '墨读 GoRead · 私人书房';
+      document.title = previous || '灯下';
     };
   }, [chapter, liveBook.title]);
 
   // ---------------------------------------------------------------------------
   // Derived rendering values
   // ---------------------------------------------------------------------------
-  const overallProgress = completed
-    ? 1
-    : clamp01((chapterIndex + clamp01(displayFraction)) / Math.max(1, total));
+  // Word-weighted whole-book progress: each chapter contributes according to
+  // its actual text length, matching the server's stored progress metric.
+  const progressWeights = useMemo(
+    () => book.chapters.map((item) => Math.max(0, item.wordCount || 0)),
+    [book.chapters],
+  );
+  const overallProgress = useMemo(() => {
+    if (completed) return 1;
+    const totalWeight = progressWeights.reduce((sum, value) => sum + value, 0);
+    if (totalWeight <= 0) {
+      return Math.min(0.9949, clamp01((chapterIndex + clamp01(displayFraction)) / Math.max(1, total)));
+    }
+    let before = 0;
+    for (let index = 0; index < chapterIndex && index < progressWeights.length; index++) {
+      before += progressWeights[index];
+    }
+    const currentWeight = progressWeights[chapterIndex] ?? 0;
+    return Math.min(0.9949, clamp01((before + clamp01(displayFraction) * currentWeight) / totalWeight));
+  }, [chapterIndex, completed, displayFraction, progressWeights, total]);
   const isPdfLocation = false;
   const chapterMeta = book.chapters[chapterIndex];
   const readerLocation: ReaderLocation = useMemo(
@@ -868,27 +961,25 @@ export function FlowReader({ book }: { book: BookDetail }) {
     const href = anchor.getAttribute('href') ?? '';
     if (!href || /^https?:|^mailto:|^tel:/i.test(href)) return;
     event.preventDefault();
+    const jumpChapterRaw = anchor.getAttribute('data-goread-chapter');
+    if (jumpChapterRaw !== null) {
+      const targetChapter = Number(jumpChapterRaw);
+      if (!Number.isInteger(targetChapter) || targetChapter < 0 || targetChapter >= total) return;
+      const targetAnchor = anchor.getAttribute('data-goread-anchor') ?? '';
+      if (targetChapter === chapterIndexRef.current) {
+        if (targetAnchor) locateAnchor(targetAnchor);
+        return;
+      }
+      loadLocation(targetChapter, 0);
+      // loadLocation clears any previous pending anchor; set the new target
+      // after it so the chapter-loaded effect can finish the jump.
+      pendingAnchorRef.current = targetAnchor || null;
+      return;
+    }
     if (href.startsWith('#')) {
       try {
         const id = decodeURIComponent(href.slice(1));
-        const root = contentRef.current;
-        const element = root?.querySelector<HTMLElement>(`[id="${CSS.escape(id)}"]`);
-        if (!element) return;
-        const win = windowRef.current;
-        if (prefs.readingMode === 'paged' && win) {
-          // In paged mode the overflow-hidden window is translated by CSS columns.
-          // Convert the target's visual position into a column index and navigate
-          // with reader state instead of letting scrollIntoView desynchronise it.
-          const { width, gap, total: pagesTotal } = layoutRef.current;
-          if (!width || pagesTotal <= 1) return;
-          const winRect = win.getBoundingClientRect();
-          const elementRect = element.getBoundingClientRect();
-          const currentOffset = pageIndexRef.current * (width + gap);
-          const column = Math.floor((elementRect.left - winRect.left + currentOffset + 1) / (width + gap));
-          setPagedPage(Math.min(pagesTotal - 1, Math.max(0, column)));
-        } else {
-          element.scrollIntoView({ block: 'center', behavior: 'smooth' });
-        }
+        if (id) locateAnchor(id);
       } catch {
         // Ignore malformed anchors.
       }
@@ -993,7 +1084,7 @@ export function FlowReader({ book }: { book: BookDetail }) {
               ))}
             </div>
             <span className="reader-loading-label">
-              <LoaderCircle size={15} className="spin" /> 正在展开这一章…
+              <LoaderCircle size={15} className="spin" /> 加载中…
             </span>
           </div>
         ) : chapterError ? (
@@ -1162,10 +1253,7 @@ export function FlowReader({ book }: { book: BookDetail }) {
           <div className="reader-drawer-backdrop" onMouseDown={() => setDrawer(null)} />
           <aside className={cn('reader-drawer', `reader-drawer-${drawer}`)} role="dialog" aria-label={panelHeader}>
             <div className="reader-drawer-head">
-              <div>
-                <div className="reader-drawer-eyebrow">{drawer === 'toc' ? 'CONTENTS' : drawer === 'search' ? 'SEARCH IN BOOK' : 'MARGINALIA'}</div>
-                <h2>{panelHeader}</h2>
-              </div>
+              <h2>{panelHeader}</h2>
               <button type="button" className="reader-icon-btn" onClick={() => setDrawer(null)} aria-label="关闭面板">
                 <X size={19} />
               </button>
@@ -1218,12 +1306,9 @@ export function FlowReader({ book }: { book: BookDetail }) {
         <div className="reader-complete-overlay" role="dialog" aria-modal="true" aria-label="已读完">
           <div className="reader-complete-card">
             <div className="complete-seal">
-              <span className="complete-seal-ring" />
               <Check size={26} strokeWidth={2.2} />
             </div>
-            <div className="complete-eyebrow">FIN · 全书完</div>
             <h2>读完了《{liveBook.title}》</h2>
-            <p>合上书页，故事会继续在心里发生。阅读进度已经同步到其他设备。</p>
             <div className="reader-complete-actions">
               <button type="button" className="btn btn-secondary" onClick={() => navigate('/')}>
                 回到书架

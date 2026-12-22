@@ -133,6 +133,39 @@ function clamp(value: number, min: number, max: number): number {
   return Math.min(max, Math.max(min, value));
 }
 
+interface ChapterWeight {
+  idx: number;
+  words: number;
+}
+
+/**
+ * Overall book progress is weighted by the actual text length of each
+ * chapter instead of treating every chapter as an equal 1/N slice. A 40-page
+ * preface therefore no longer advances the book as much as a 4-page one.
+ */
+export function weightedBookProgress(
+  chapters: ChapterWeight[],
+  currentChapter: number,
+  currentFraction: number,
+  finished = false,
+): number {
+  const fraction = clamp(Number.isFinite(currentFraction) ? currentFraction : 0, 0, 1);
+  const totalWords = chapters.reduce((sum, chapter) => sum + Math.max(0, chapter.words), 0);
+  if (finished) return 1;
+  if (totalWords <= 0) {
+    return clamp((currentChapter + fraction) / Math.max(1, chapters.length), 0, 0.9949);
+  }
+  let wordsBefore = 0;
+  let wordsInChapter = 0;
+  for (const chapter of chapters) {
+    if (chapter.idx < currentChapter) wordsBefore += Math.max(0, chapter.words);
+    else if (chapter.idx === currentChapter) wordsInChapter = Math.max(0, chapter.words);
+  }
+  // Keep an unfinished book strictly below 100%; only explicitly finishing the
+  // final chapter (or the very end of it) marks it as finished.
+  return clamp((wordsBefore + fraction * wordsInChapter) / totalWords, 0, 0.9949);
+}
+
 function escapeLike(value: string): string {
   return value.replace(/[\\%_]/g, (c) => `\\${c}`);
 }
@@ -339,6 +372,7 @@ export class Store {
         .prepare('INSERT INTO preferences (id, value, updated_at) VALUES (1, ?, ?)')
         .run(JSON.stringify(DEFAULT_PREFERENCES), nowIso());
     }
+    this.migrateWeightedProgress();
   }
 
   close(): void {
@@ -362,6 +396,41 @@ export class Store {
         // ignore rollback failure
       }
       throw error;
+    }
+  }
+
+  private getChapterWeights(bookId: string): ChapterWeight[] {
+    return (
+      this.db
+        .prepare('SELECT idx, word_count AS words FROM chapters WHERE book_id = ? ORDER BY idx ASC')
+        .all(bookId) as unknown as ChapterWeight[]
+    ).map((row) => ({ idx: Number(row.idx), words: Number(row.words) }));
+  }
+
+  /**
+   * Older releases stored chapter-count-weighted progress. Recompute unfinished
+   * flow-reader books once on startup so the shelf reflects the new precise
+   * metric immediately; finished books keep their 100% state.
+   */
+  private migrateWeightedProgress(): void {
+    const rows = this.db
+      .prepare(
+        "SELECT id, current_chapter, current_fraction, progress, status FROM books WHERE format <> 'pdf' AND status <> 'finished'",
+      )
+      .all() as unknown as {
+      id: string;
+      current_chapter: number;
+      current_fraction: number;
+      progress: number;
+      status: string;
+    }[];
+    if (!rows.length) return;
+    const update = this.db.prepare('UPDATE books SET progress = ? WHERE id = ?');
+    for (const row of rows) {
+      const weights = this.getChapterWeights(row.id);
+      if (!weights.length) continue;
+      const next = weightedBookProgress(weights, Number(row.current_chapter), Number(row.current_fraction));
+      if (Math.abs(Number(row.progress) - next) > 1e-9) update.run(next, row.id);
     }
   }
 
@@ -608,9 +677,9 @@ export class Store {
       currentChapter = Math.round(clamp(payload.chapterIndex ?? currentChapter, 0, count - 1));
       currentFraction = clamp(Number.isFinite(payload.fraction) ? Number(payload.fraction) : currentFraction, 0, 1);
       const atEnd = currentChapter >= count - 1 && currentFraction >= 0.995;
-      if (payload.finished === true || atEnd) progress = 1;
-      else progress = clamp((currentChapter + currentFraction) / count, 0, 0.994);
-      status = progress >= 0.995 ? 'finished' : progress > 0 ? 'reading' : 'unread';
+      const finished = payload.finished === true || atEnd;
+      progress = weightedBookProgress(this.getChapterWeights(id), currentChapter, currentFraction, finished);
+      status = finished ? 'finished' : progress > 0 ? 'reading' : 'unread';
       if (progress === 0 && row.status === 'unread') status = 'unread';
     }
 
@@ -735,20 +804,31 @@ export class Store {
     const row = this.db.prepare('SELECT value FROM preferences WHERE id = 1').get() as unknown as { value: string } | undefined;
     if (!row) return { ...DEFAULT_PREFERENCES };
     try {
-      return { ...DEFAULT_PREFERENCES, ...(JSON.parse(row.value) as Partial<Preferences>) };
+      const stored = JSON.parse(row.value) as Partial<Preferences>;
+      const merged: Preferences = { ...DEFAULT_PREFERENCES, ...stored };
+      if (stored.themeRevision !== DEFAULT_PREFERENCES.themeRevision) {
+        // The interface moved from a light paper default to a dark reading
+        // room. Existing installations inherit the new palette once; users can
+        // still explicitly switch to any reader theme afterwards.
+        merged.readerTheme = DEFAULT_PREFERENCES.readerTheme;
+        merged.themeRevision = DEFAULT_PREFERENCES.themeRevision;
+        this.savePreferences(merged);
+      }
+      return merged;
     } catch {
       return { ...DEFAULT_PREFERENCES };
     }
   }
 
   savePreferences(prefs: Preferences): Preferences {
+    const value: Preferences = { ...prefs, themeRevision: DEFAULT_PREFERENCES.themeRevision };
     this.db
       .prepare(
         `INSERT INTO preferences (id, value, updated_at) VALUES (1, ?, ?)
          ON CONFLICT(id) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
       )
-      .run(JSON.stringify(prefs), nowIso());
-    return prefs;
+      .run(JSON.stringify(value), nowIso());
+    return value;
   }
 
   touchDevice(id: string, name: string): void {

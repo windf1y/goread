@@ -48,10 +48,7 @@ export function ReaderSettingsPanel({ onClose }: { onClose: () => void }) {
   return (
     <div className="settings-panel" role="dialog" aria-label="阅读设置">
       <div className="settings-panel-head">
-        <div>
-          <div className="settings-panel-eyebrow">READING PREFERENCES</div>
-          <h3>阅读设置</h3>
-        </div>
+        <h3>阅读设置</h3>
         <button type="button" className="reader-icon-btn" onClick={onClose} aria-label="关闭阅读设置">
           <X size={18} />
         </button>
@@ -185,8 +182,7 @@ export function ReaderSettingsPanel({ onClose }: { onClose: () => void }) {
 
         <label className="settings-switch-row">
           <span>
-            <b>阅读时保持屏幕常亮</b>
-            <small>在支持的浏览器上防止自动熄屏</small>
+            <b>保持屏幕常亮</b>
           </span>
           <input
             type="checkbox"
@@ -203,19 +199,19 @@ export function ReaderSettingsPanel({ onClose }: { onClose: () => void }) {
             onClick={resetPreferences}
             disabled={isDefault}
           >
-            <RotateCcw size={14} /> 恢复默认排版
+            <RotateCcw size={14} /> 恢复默认
           </button>
           <span
             className={preferencesSyncState === 'error' ? 'settings-sync is-error' : 'settings-sync'}
             role="status"
           >
             {preferencesSyncState === 'saving'
-              ? '正在同步排版…'
+              ? '正在同步…'
               : preferencesSyncState === 'error'
-                ? '同步失败，正在自动重试…'
+                ? '同步失败，正在重试…'
                 : preferencesSyncState === 'saved'
                   ? '排版已同步到其他设备'
-                  : '修改会自动同步到其他设备'}
+                  : '自动同步'}
           </span>
         </div>
         <div className="settings-shortcuts">

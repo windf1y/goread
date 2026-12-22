@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 墨读 GoRead 一键部署脚本（Linux）
+# 灯下 GoRead 一键部署脚本（Linux）
 #
 # 用法：chmod +x deploy.sh && ./deploy.sh
 # 流程：检查/安装 Docker 与 Compose v2 → 生成 .env → docker compose up -d --build
@@ -46,7 +46,7 @@ die()  { printf '%s\n' "${C_RED}[错误]${C_RESET} $*" >&2; exit 1; }
 
 usage() {
   cat <<'EOF'
-墨读 GoRead 一键部署脚本（Linux）
+灯下 GoRead 一键部署脚本（Linux）
 
 用法：
   ./deploy.sh          检查环境 → 构建并启动 → 等待健康检查 → 打印访问地址
@@ -416,7 +416,7 @@ print_summary() {
   fi
 
   printf '\n'
-  printf '%s\n' "${C_GREEN}${C_BOLD}════════════ 墨读 GoRead 部署完成 ════════════${C_RESET}"
+  printf '%s\n' "${C_GREEN}${C_BOLD}════════════ 灯下 GoRead 部署完成 ════════════${C_RESET}"
 
   printf '\n%s访问地址%s\n' "${C_BOLD}" "${C_RESET}"
   case "$BIND_ADDR" in
@@ -455,7 +455,7 @@ print_summary() {
   printf '  更新部署：  ./deploy.sh    # 更新代码后重新运行，自动重建镜像；数据保留\n'
   printf '  数据备份：  见 docs/DEPLOYMENT.md 的“数据备份、恢复与迁移”\n'
 
-  printf '\n%s安全提醒%s：墨读默认没有账号和登录鉴权，请只在可信局域网内使用，不要直接暴露到公网；\n' "$C_YELLOW" "$C_RESET"
+  printf '\n%s安全提醒%s：灯下默认没有账号和登录鉴权，请只在可信局域网内使用，不要直接暴露到公网；\n' "$C_YELLOW" "$C_RESET"
   printf '          如需公网 / HTTPS 访问（PWA 安装、屏幕常亮也依赖 HTTPS），请先阅读 docs/DEPLOYMENT.md 的\n'
   printf '          “HTTPS 反向代理与安全”章节，为服务加上 HTTPS 和访问控制。\n'
   printf '\n更多说明见 docs/DEPLOYMENT.md\n'
@@ -485,7 +485,7 @@ main() {
     die "本脚本只支持 Linux（当前系统：${os_name}）。Windows 请在 WSL2 中运行本脚本；macOS / 其他系统请手动执行 docker compose up -d --build。详见 docs/DEPLOYMENT.md。"
   fi
 
-  printf '%s\n' "${C_BOLD}墨读 GoRead 一键部署${C_RESET}"
+  printf '%s\n' "${C_BOLD}灯下 GoRead 一键部署${C_RESET}"
 
   if ! command -v docker >/dev/null 2>&1; then
     install_docker

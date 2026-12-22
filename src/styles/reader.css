@@ -488,9 +488,9 @@
   display: none;
 }
 
-.chapter-body p:has(> img:only-child),
-.chapter-body p:has(> a:only-child > img:only-child),
-.chapter-body p:has(> span:only-child > img:only-child) {
+.chapter-body p:has(> img:only-child):not(:has(img.goread-inline-img)),
+.chapter-body p:has(> a:only-child > img:only-child):not(:has(img.goread-inline-img)),
+.chapter-body p:has(> span:only-child > img:only-child):not(:has(img.goread-inline-img)) {
   text-indent: 0;
   text-align: center;
 }

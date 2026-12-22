@@ -188,15 +188,15 @@ export function BookDetailPage() {
   const isPdf = book.format === 'pdf';
   const progressDetail = isPdf
     ? book.status === 'finished'
-      ? `共 ${book.pdfPageCount || '—'} 页 · 已读完`
+      ? `共 ${book.pdfPageCount || '—'} 页`
       : book.pdfPageCount > 0
-        ? `读到第 ${book.pdfPage} / ${book.pdfPageCount} 页`
-        : '打开即可阅读 PDF 原文'
+        ? `第 ${book.pdfPage} / ${book.pdfPageCount} 页`
+        : ''
     : book.status === 'finished'
-      ? `共 ${book.chaptersCount} 章 · 已全部读完`
+      ? `共 ${book.chaptersCount} 章`
       : book.status === 'reading' && chapter
-        ? `读到第 ${book.currentChapter + 1} 章 · ${chapter.title}`
-        : `共 ${book.chaptersCount} 章 · 尚未开始`;
+        ? `第 ${book.currentChapter + 1} 章 · ${chapter.title}`
+        : `共 ${book.chaptersCount} 章`;
 
   return (
     <div className="detail-page">
@@ -250,8 +250,7 @@ export function BookDetailPage() {
             {book.author || '佚名'} <span>著</span>
           </p>
           <p className={cn('detail-description', !book.description && 'is-placeholder')}>
-            {book.description ||
-              '这本书还没有内容简介。可以点击“编辑信息”补充作者与简介，也可以直接开始阅读。'}
+            {book.description || '暂无简介'}
           </p>
 
           <div className="detail-progress-card">
@@ -262,9 +261,7 @@ export function BookDetailPage() {
               </div>
               <div className="detail-progress-meta">
                 <span>{progressDetail}</span>
-                <span>
-                  {book.lastReadAt ? `上次阅读 ${relativeTime(book.lastReadAt)}` : '还没有阅读记录'}
-                </span>
+                {book.lastReadAt && <span>{relativeTime(book.lastReadAt)}读过</span>}
               </div>
             </div>
             <div className="progress-track detail-progress-track">
@@ -340,7 +337,6 @@ export function BookDetailPage() {
       <section className="detail-marginalia">
         <div className="detail-section-head">
           <div>
-            <div className="eyebrow">MARGINALIA · 阅读痕迹</div>
             <h2>书签与笔记</h2>
           </div>
           <div className="detail-section-counts">
@@ -365,7 +361,7 @@ export function BookDetailPage() {
             {bookmarks.length === 0 ? (
               <div className="marginalia-empty">
                 <Bookmark size={22} />
-                <p>还没有书签。阅读时点击“书签与笔记”，把舍不得读完的那一页留住。</p>
+                <p>暂无书签</p>
               </div>
             ) : (
               <div className="marginalia-list">
@@ -406,7 +402,7 @@ export function BookDetailPage() {
             {notes.length === 0 ? (
               <div className="marginalia-empty">
                 <Quote size={22} />
-                <p>还没有读书笔记。读到触动你的句子时，随手记下此刻的想法。</p>
+                <p>暂无笔记</p>
               </div>
             ) : (
               <div className="marginalia-list">
@@ -453,12 +449,9 @@ export function BookDetailPage() {
         open={deleteOpen}
         title="删除这本书？"
         description={
-          <>
-            <p>
-              将永久删除《<strong>{book.title}</strong>》的原文件、解析章节、阅读进度，以及它的全部书签与笔记。
-            </p>
-            <p className="confirm-warning">此操作无法撤销，其他设备上的记录也会一并删除。</p>
-          </>
+          <p>
+            将永久删除《<strong>{book.title}</strong>》的原文件、阅读进度、书签和笔记，且无法恢复。
+          </p>
         }
         confirmLabel="永久删除"
         busy={deleting}
@@ -527,7 +520,7 @@ function EditBookModal({
   };
 
   return (
-    <Modal open={open} onClose={onClose} title="编辑书籍信息" subtitle="书籍详情会同步到所有设备。" dismissible={!busy}>
+    <Modal open={open} onClose={onClose} title="编辑书籍信息" dismissible={!busy}>
       <form className="form-stack" onSubmit={(event) => void submit(event)}>
         <label className="field">
           <span className="field-label">书名</span>
@@ -557,7 +550,7 @@ function EditBookModal({
               value={status}
               onChange={(event) => setStatus(event.target.value as ReadingStatus)}
             >
-              <option value="unread">未读（同时重置进度）</option>
+              <option value="unread">未读（重置进度）</option>
               <option value="reading">在读</option>
               <option value="finished">已读完</option>
             </select>
@@ -571,7 +564,7 @@ function EditBookModal({
             onChange={(event) => setDescription(event.target.value)}
             rows={5}
             maxLength={5000}
-            placeholder="写下这本书的简介，或留给自己的阅读备注…"
+            placeholder="暂无简介"
           />
           <span className="field-hint">{description.length} / 5000</span>
         </label>

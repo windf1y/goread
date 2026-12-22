@@ -214,6 +214,117 @@ export function makeEpub(): Buffer {
   return zip.toBuffer();
 }
 
+/**
+ * EPUB with publisher-style inline footnote marker images (the "注" badge),
+ * a normal block illustration and cross-document footnotes/backlinks.
+ */
+export function makeFootnoteEpub(): Buffer {
+  const badge = fs.readFileSync(path.join(ASSETS, 'cover.png'));
+  const illustration = fs.readFileSync(path.join(ASSETS, 'illustration.png'));
+  const zip = new AdmZip();
+  zip.addFile('mimetype', Buffer.from('application/epub+zip'));
+  zip.addFile(
+    'META-INF/container.xml',
+    Buffer.from(
+      `<?xml version="1.0" encoding="UTF-8"?>
+<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+  <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+</container>`,
+    ),
+  );
+  zip.addFile(
+    'OEBPS/content.opf',
+    Buffer.from(
+      `<?xml version="1.0" encoding="UTF-8"?>
+<package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid" xml:lang="zh-CN">
+  <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
+    <dc:identifier id="uid">urn:uuid:8c4e5f10-3a92-4e6d-9d47-124bb0e72a6c</dc:identifier>
+    <dc:title>注释排版样章</dc:title>
+    <dc:creator>排版测试</dc:creator>
+    <dc:language>zh-CN</dc:language>
+    <dc:description>验证行内注释图标、整段插图与跨章节脚注的排版。</dc:description>
+    <meta name="cover" content="cover-img"/>
+  </metadata>
+  <manifest>
+    <item id="nav" href="nav.xhtml" media-type="application/xhtml+xml" properties="nav"/>
+    <item id="cover-img" href="Images/cover.png" media-type="image/png" properties="cover-image"/>
+    <item id="badge" href="Images/note.png" media-type="image/png"/>
+    <item id="illustration" href="Images/illustration.png" media-type="image/png"/>
+    <item id="ch1" href="Text/chapter1.xhtml" media-type="application/xhtml+xml"/>
+    <item id="ch2" href="Text/chapter2.xhtml" media-type="application/xhtml+xml"/>
+    <item id="notes" href="Text/notes.xhtml" media-type="application/xhtml+xml"/>
+  </manifest>
+  <spine>
+    <itemref idref="ch1"/>
+    <itemref idref="ch2"/>
+    <itemref idref="notes"/>
+  </spine>
+</package>`,
+    ),
+  );
+  zip.addFile(
+    'OEBPS/nav.xhtml',
+    Buffer.from(
+      `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops">
+<head><title>目录</title></head><body>
+<nav epub:type="toc" id="toc"><h1>目录</h1><ol>
+  <li><a href="Text/chapter1.xhtml">第一章 行间注释</a></li>
+  <li><a href="Text/chapter2.xhtml">第二章 整段插图</a></li>
+  <li><a href="Text/notes.xhtml">注释</a></li>
+</ol></nav></body></html>`,
+    ),
+  );
+  zip.addFile(
+    'OEBPS/Text/chapter1.xhtml',
+    Buffer.from(
+      `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><head><title>第一章 行间注释</title></head><body>
+<h2>第一章 行间注释</h2>
+<p>政治经济学式的解释构成了我们理解中国经济增长道路的主流<a class="noteref" epub:type="noteref" href="notes.xhtml#fn1" id="ref1"><img src="../Images/note.png" alt="注" class="footnote-icon"/></a>，但是中央—地方财政关系的变化也是一个重要的解释因素。这里也有一个同文档脚注<sup><a href="#note-local">[1]</a></sup>。</p>
+<p>这是一段带内嵌标记的正文<img src="../Images/note.png" alt="注" width="96" height="96"/>，标记之后文字仍应留在同一行里继续排版。</p>
+<p>在包干制下，地方政府逐渐成为了追求地方经济和财政收入增长的利益主体。</p>
+<figure><img src="../Images/illustration.png" alt="雾中的港口插画"/><figcaption>整段插图仍应居中显示</figcaption></figure>
+<p id="note-local">注 1：同文档脚注内容。</p>
+</body></html>`,
+    ),
+  );
+  zip.addFile(
+    'OEBPS/Text/chapter2.xhtml',
+    Buffer.from(
+      `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><head><title>第二章 整段插图</title></head><body>
+<h2>第二章 整段插图</h2>
+<p>这一章用来确认普通插图、图片段落与行内注释图标互不影响。<img src="../Images/note.png" alt="注"/>句尾依然连续。</p>
+<figure><img src="../Images/illustration.png" alt="港口插画"/><figcaption>图一 · 港口</figcaption></figure>
+</body></html>`,
+    ),
+  );
+  zip.addFile(
+    'OEBPS/Text/notes.xhtml',
+    Buffer.from(
+      `<?xml version="1.0" encoding="UTF-8"?>
+<html xmlns="http://www.w3.org/1999/xhtml"><head><title>注释</title></head><body>
+<h2>注释</h2>
+<p id="fn1">注 1：中央与地方财政关系的变化，是理解乡镇企业兴起的重要线索。<a href="chapter1.xhtml#ref1">↩ 返回正文</a></p>
+</body></html>`,
+    ),
+  );
+  zip.addFile('OEBPS/Images/cover.png', badge);
+  zip.addFile('OEBPS/Images/note.png', badge);
+  zip.addFile('OEBPS/Images/illustration.png', illustration);
+  return zip.toBuffer();
+}
+
+export const footnoteEpubFixture: FixtureFile = {
+  name: '注释排版样章.epub',
+  mime: 'application/epub+zip',
+  buffer: makeFootnoteEpub(),
+  format: 'epub',
+  title: '注释排版样章',
+  author: '排版测试',
+};
+
 export function makeFb2(): Buffer {
   const cover = fs.readFileSync(path.join(ASSETS, 'cover.png'));
   const art = fs.readFileSync(path.join(ASSETS, 'illustration.png'));

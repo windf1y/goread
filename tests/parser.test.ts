@@ -2,11 +2,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import * as cheerio from 'cheerio';
 import type { BookFormat } from '../shared/types';
+import { weightedBookProgress } from '../server/db';
 import { parseBookFile, ParserError } from '../server/parser/index';
 import { decodeTextBuffer, sanitizeChapterHtml } from '../server/parser/utils';
 import {
   makeEpub,
+  makeFootnoteEpub,
   makeFb2,
   makeGb18030Txt,
   makeHtml,
@@ -137,6 +140,63 @@ describe('EPUB parser', () => {
     await expect(
       parseBuffer(zipWithoutContainer.toBuffer(), 'epub', 'plain.epub'),
     ).rejects.toMatchObject({ code: 'INVALID_EPUB' });
+  });
+
+  it('keeps footnote marker images inline and rewrites cross-document note links for the reader', async () => {
+    const { parsed, assetsDir } = await parseBuffer(makeFootnoteEpub(), 'epub', '注释排版样章.epub');
+    expect(parsed.chapters.map((chapter) => chapter.title)).toEqual(['第一章 行间注释', '第二章 整段插图', '注释']);
+    const $first = cheerio.load(parsed.chapters[0].html);
+
+    // Publisher badge inside the sentence stays a small inline image.
+    const linkedMarker = $first('a[data-goread-chapter="2"]');
+    expect(linkedMarker).toHaveLength(1);
+    expect(linkedMarker.attr('data-goread-anchor')).toBe('fn1');
+    expect(linkedMarker.attr('class')).toContain('goread-noteref');
+    expect(linkedMarker.find('img').attr('class')).toContain('goread-inline-img');
+    expect(linkedMarker.find('img').attr('loading')).toBe('eager');
+    expect(linkedMarker.find('img').attr('width')).toBeUndefined();
+
+    const unlinkedMarker = $first('p')
+      .filter((_, element) => $first(element).text().includes('这是一段带内嵌标记的正文'))
+      .find('img');
+    expect(unlinkedMarker).toHaveLength(1);
+    expect(unlinkedMarker.attr('class')).toContain('goread-inline-img');
+
+    // Real illustrations remain block images with their captions.
+    const illustration = $first('figure img');
+    expect(illustration.attr('class')).toContain('goread-block-img');
+    expect($first('figcaption').text()).toContain('整段插图');
+    expect(parsed.chapters[0].text).toContain('但是中央—地方财政关系的变化');
+
+    // Same-document footnotes keep their original in-page fragment.
+    expect($first('a[href="#note-local"]').attr('class')).toContain('goread-internal-link');
+
+    // The note's backlink points back to the reference anchor in chapter 1.
+    const $notes = cheerio.load(parsed.chapters[2].html);
+    const backlink = $notes('a[data-goread-chapter="0"]');
+    expect(backlink).toHaveLength(1);
+    expect(backlink.attr('data-goread-anchor')).toBe('ref1');
+    expect(backlink.text()).toContain('返回正文');
+    expect(fs.readdirSync(assetsDir).length).toBeGreaterThanOrEqual(1);
+  });
+});
+
+describe('Reading progress weighting', () => {
+  it('weights chapters by text length and stays continuous across chapter boundaries', () => {
+    const chapters = [
+      { idx: 0, words: 900 },
+      { idx: 1, words: 100 },
+      { idx: 2, words: 1000 },
+    ];
+    expect(weightedBookProgress(chapters, 0, 0)).toBe(0);
+    expect(weightedBookProgress(chapters, 0, 0.5)).toBeCloseTo(0.225, 6);
+    // End of chapter 0 == start of chapter 1, independent of chapter count.
+    expect(weightedBookProgress(chapters, 0, 1)).toBeCloseTo(0.45, 6);
+    expect(weightedBookProgress(chapters, 1, 0)).toBeCloseTo(0.45, 6);
+    expect(weightedBookProgress(chapters, 1, 1)).toBeCloseTo(0.5, 6);
+    expect(weightedBookProgress(chapters, 0, 0.5)).not.toBeCloseTo((0 + 0.5) / 3, 3);
+    expect(weightedBookProgress(chapters, 2, 1, true)).toBe(1);
+    expect(weightedBookProgress(chapters, 2, 0.98, false)).toBeLessThan(1);
   });
 });
 

@@ -1,7 +1,7 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import { expect, test } from '@playwright/test';
-import { fixtureFiles } from '../fixtures';
+import { fixtureFiles, footnoteEpubFixture } from '../fixtures';
 import {
   apiBookmarks,
   apiNotes,
@@ -16,7 +16,7 @@ import {
 
 const portraitCover = path.resolve('tests/fixtures/assets/cover.png');
 
-test.describe('墨读 GoRead · desktop browser', () => {
+test.describe('灯下 GoRead · desktop browser', () => {
   test.beforeAll(() => {
     fs.mkdirSync('artifacts/e2e', { recursive: true });
   });
@@ -34,7 +34,7 @@ test.describe('墨读 GoRead · desktop browser', () => {
     await page.getByRole('button', { name: /上传第一本书/ }).click();
     const modal = page.locator('.upload-modal');
     await expect(modal).toBeVisible();
-    await expect(modal).toContainText('上传到书架');
+    await expect(modal).toContainText('上传书籍');
     await uploadFilesViaUi(page, fixtureFiles);
     await expect(modal.locator('.upload-item-success')).toHaveCount(fixtureFiles.length, { timeout: 60_000 });
     await page.screenshot({ path: 'artifacts/e2e/02-upload-complete.png' });
@@ -429,7 +429,7 @@ test.describe('墨读 GoRead · desktop browser', () => {
 
     // Outline drawer gracefully handles PDFs without embedded bookmarks.
     await page.getByRole('button', { name: '文档目录' }).click();
-    await expect(drawer.locator('.pdf-outline-empty')).toContainText('这份 PDF 没有内嵌目录');
+    await expect(drawer.locator('.pdf-outline-empty')).toContainText('没有内嵌目录');
     await drawer.getByRole('button', { name: '关闭面板' }).click();
     await expect(drawer).toBeHidden();
   });
@@ -528,7 +528,7 @@ test.describe('墨读 GoRead · desktop browser', () => {
     await page.goto(`/read/${mobi.id}`);
     await expect(page.locator('.chapter-heading-title')).toBeVisible({ timeout: 15_000 });
     await expect(page.locator('.chapter-body')).toContainText('Alice');
-    await expect(page.locator('.chapter-heading-kicker')).toContainText('共 14 章');
+    await expect(page.locator('.reader-chapter-title i')).toHaveText(/\/\s*14/);
     await expect(page.locator('.chapter-body')).not.toContainText('<');
     await expect(page.locator('.chapter-body script')).toHaveCount(0);
   });
@@ -651,7 +651,7 @@ test.describe('墨读 GoRead · desktop browser', () => {
     const manifestRes = await request.get('/manifest.webmanifest');
     expect(manifestRes.ok()).toBeTruthy();
     const manifest = await manifestRes.json();
-    expect(manifest.name).toContain('墨读 GoRead');
+    expect(manifest.name).toContain('灯下');
     expect(manifest.display).toBe('standalone');
     expect(manifest.icons.length).toBeGreaterThanOrEqual(3);
     for (const icon of manifest.icons) {
@@ -668,7 +668,7 @@ test.describe('墨读 GoRead · desktop browser', () => {
 
     await page.goto('/');
     await expect(page.locator('link[rel="manifest"]')).toHaveAttribute('href', '/manifest.webmanifest');
-    await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#20352e');
+    await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#0d1015');
     const workers = await page.evaluate(async () => {
       if (!('serviceWorker' in navigator)) return [];
       const registration = await navigator.serviceWorker.ready;
@@ -676,5 +676,230 @@ test.describe('墨读 GoRead · desktop browser', () => {
     });
     expect(workers.length).toBeGreaterThan(0);
     await expectNoHorizontalOverflow(page);
+  });
+
+  test('EPUB 脚注：行内“注”图标不变成大图，跨章节脚注可跳转并返回原文', async ({ page, request }) => {
+    const book = await uploadViaApi(request, footnoteEpubFixture);
+    await page.goto(`/read/${book.id}`);
+    await expect(page.locator('.chapter-heading-title')).toHaveText('第一章 行间注释');
+    const firstParagraph = page.locator('.chapter-body p').first();
+    const linkedMarker = firstParagraph.locator('a[data-goread-chapter="2"] img');
+    await expect(linkedMarker).toBeVisible();
+    await expect.poll(() => linkedMarker.evaluate((el) => (el as HTMLImageElement).complete && (el as HTMLImageElement).naturalWidth > 0)).toBe(true);
+    const figureImage = page.locator('.chapter-body figure img');
+    await expect
+      .poll(() => figureImage.evaluate((el) => (el as HTMLImageElement).complete && (el as HTMLImageElement).naturalWidth > 0))
+      .toBe(true);
+
+    const geometry = await page.evaluate(() => {
+      const p = document.querySelector('.chapter-body p')!;
+      const img = p.querySelector('img.goread-inline-img') as HTMLImageElement;
+      const figureImg = document.querySelector('.chapter-body figure img') as HTMLImageElement;
+      const imgRect = img.getBoundingClientRect();
+      const pRect = p.getBoundingClientRect();
+      const figureRect = figureImg.getBoundingClientRect();
+      const range = document.createRange();
+      range.selectNodeContents(p);
+      const lineTops = new Set(Array.from(range.getClientRects(), (rect) => Math.round(rect.top)));
+      return {
+        display: getComputedStyle(img).display,
+        textAlign: getComputedStyle(p).textAlign,
+        indent: parseFloat(getComputedStyle(p).textIndent),
+        fontSize: parseFloat(getComputedStyle(p).fontSize),
+        markerHeight: imgRect.height,
+        markerWidth: imgRect.width,
+        paragraphHeight: pRect.height,
+        markerCenterY: imgRect.top + imgRect.height / 2,
+        firstLineCenterY: Array.from(range.getClientRects()).filter((rect) => rect.width > 30)[0].top + Array.from(range.getClientRects()).filter((rect) => rect.width > 30)[0].height / 2,
+        lineCount: lineTops.size,
+        figureDisplay: getComputedStyle(figureImg).display,
+        figureWidth: figureRect.width,
+        figureHeight: figureRect.height,
+      };
+    });
+    // The 128px publisher badge is scaled down to text size and placed inline
+    // on the first line instead of becoming a full-width centered block.
+    expect(geometry.display).toBe('inline-block');
+    expect(geometry.markerHeight).toBeGreaterThan(geometry.fontSize * 0.9);
+    expect(geometry.markerHeight).toBeLessThan(geometry.fontSize * 1.35);
+    expect(geometry.markerWidth).toBeLessThan(geometry.fontSize * 2);
+    expect(Math.abs(geometry.markerCenterY - geometry.firstLineCenterY)).toBeLessThan(geometry.fontSize * 0.6);
+    expect(geometry.lineCount).toBeGreaterThanOrEqual(2);
+    expect(geometry.lineCount).toBeLessThanOrEqual(6);
+    expect(geometry.textAlign).toBe('justify');
+    expect(geometry.indent).toBeGreaterThan(geometry.fontSize * 1.5);
+    expect(geometry.paragraphHeight).toBeLessThan(geometry.fontSize * 4.5);
+    // Normal illustrations keep their centered block presentation and caption.
+    expect(geometry.figureDisplay).toBe('block');
+    expect(geometry.figureWidth).toBeGreaterThan(200);
+    expect(geometry.figureHeight).toBeGreaterThan(100);
+    await expect(page.locator('.chapter-body figcaption')).toContainText('整段插图');
+    // Unlinked inline marker in the middle of a sentence is also scaled inline.
+    await expect(page.locator('.chapter-body p').nth(1).locator('img.goread-inline-img')).toBeVisible();
+    await page.screenshot({ path: 'artifacts/e2e/26-epub-footnote-inline.png' });
+
+    // Cross-document footnote: the icon links to the notes spine doc.
+    await page.locator('a[data-goread-chapter="2"]').click();
+    await expect(page.locator('.chapter-heading-title')).toHaveText('注释');
+    await expect(page.locator('#fn1')).toContainText('理解乡镇企业兴起的重要线索');
+    // Backlink returns to chapter 1 and lands on its referenced anchor.
+    await page.locator('#fn1 a[data-goread-chapter="0"]').click();
+    await expect(page.locator('.chapter-heading-title')).toHaveText('第一章 行间注释');
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const target = document.querySelector('#ref1');
+          const win = document.querySelector('.paged-window');
+          if (!target || !win) return false;
+          const t = target.getBoundingClientRect();
+          const w = win.getBoundingClientRect();
+          return t.left >= w.left - 4 && t.right <= w.right + 4 && t.top >= w.top - 4 && t.bottom <= w.bottom + 4;
+        }),
+      )
+      .toBe(true);
+    // A same-document footnote still jumps to its target column.
+    await page.locator('a[href="#note-local"]').click();
+    await expect
+      .poll(() =>
+        page.evaluate(() => {
+          const target = document.querySelector('#note-local');
+          const win = document.querySelector('.paged-window');
+          if (!target || !win) return false;
+          const t = target.getBoundingClientRect();
+          const w = win.getBoundingClientRect();
+          return t.left >= w.left - 4 && t.right <= w.right + 4 && t.top >= w.top - 4 && t.bottom <= w.bottom + 4;
+        }),
+      )
+      .toBe(true);
+    await page.screenshot({ path: 'artifacts/e2e/27-epub-footnote-target.png' });
+  });
+
+  test('本地优先：进度即时落盘并离线恢复，图片与封面二次打开不再请求网络', async ({ page, request }) => {
+    const book = await uploadViaApi(request, fixtureByFormat('txt'));
+    const progressPattern = `**/api/books/${book.id}/progress`;
+    let allowProgress = false;
+    await page.route(progressPattern, async (route) => {
+      if (route.request().method() !== 'POST' || allowProgress) {
+        await route.continue();
+        return;
+      }
+      await route.abort('failed');
+    });
+    await page.goto(`/read/${book.id}`);
+    await expect(page.locator('.chapter-heading-title')).toHaveText('第一章 雾从海上来');
+    const pageMain = page.locator('.reader-page-status .reader-page-main');
+    await expect(pageMain).toHaveText(/^1 \/ 2 页/);
+    await page.keyboard.press('ArrowRight');
+    await expect(pageMain).toHaveText(/^2 \/ 2 页/);
+    const progressKey = `goread.progress.v3.${book.id}`;
+    const localAfterTurn = await page.evaluate((key) => JSON.parse(localStorage.getItem(key) ?? 'null'), progressKey);
+    // Written synchronously during the turn, even though every server save is failing.
+    expect(localAfterTurn).toMatchObject({ chapterIndex: 0, fraction: 1, dirty: true });
+    const serverWhileOffline = await getBook(request, book.id);
+    expect(serverWhileOffline.currentFraction).toBeLessThan(0.5);
+
+    // Reload without network progress saves: resumes at the exact local page.
+    await page.reload();
+    await expect(page.locator('.chapter-heading-title')).toHaveText('第一章 雾从海上来');
+    await expect(page.locator('.reader-page-status .reader-page-main')).toHaveText(/^2 \/ 2 页/);
+    const localAfterReload = await page.evaluate((key) => JSON.parse(localStorage.getItem(key) ?? 'null'), progressKey);
+    expect(localAfterReload).toMatchObject({ chapterIndex: 0, fraction: 1, dirty: true });
+
+    // Once the connection is back, the initial save flushes the local position
+    // to the server and the record becomes clean. Progress is word-weighted.
+    allowProgress = true;
+    await page.reload();
+    await expect(page.locator('.chapter-heading-title')).toHaveText('第一章 雾从海上来');
+    await expect(page.locator('.reader-page-status .reader-page-main')).toHaveText(/^2 \/ 2 页/);
+    await expect.poll(async () => (await getBook(request, book.id)).currentFraction, { timeout: 8_000 }).toBeGreaterThan(0.95);
+    const detail = await getBook(request, book.id);
+    const weights = detail.chapters.map((chapter) => chapter.wordCount);
+    const totalWeight = weights.reduce((sum, value) => sum + value, 0);
+    expect(detail.progress).toBeCloseTo(weights[0] / totalWeight, 5);
+    expect(detail.progress).not.toBeCloseTo(1 / weights.length, 2);
+    await expect
+      .poll(() => page.evaluate((key) => JSON.parse(localStorage.getItem(key) ?? 'null')?.dirty, progressKey), { timeout: 6_000 })
+      .toBe(false);
+    await expect(page.locator('.reader-page-sub')).toContainText('全书');
+    // One decimal is shown so progress is not vague at the whole-percent level.
+    await expect(page.locator('.reader-page-sub')).toContainText(`${Math.floor((weights[0] / totalWeight) * 1000) / 10}%`);
+    await page.unroute(progressPattern);
+
+    // ---------- Persistent illustration cache ----------
+    const epub = await uploadViaApi(request, footnoteEpubFixture);
+    await page.goto(`/read/${epub.id}`);
+    await expect(page.locator('.chapter-heading-title')).toHaveText('第一章 行间注释');
+    const cachedEntries = () =>
+      page.evaluate(
+        () =>
+          new Promise<number>((resolve) => {
+            const open = indexedDB.open('goread-media', 1);
+            open.onerror = () => resolve(-1);
+            open.onsuccess = () => {
+              try {
+                const db = open.result;
+                const request = db.transaction('images', 'readonly').objectStore('images').getAllKeys();
+                request.onsuccess = () => resolve(request.result.length);
+                request.onerror = () => resolve(-1);
+              } catch {
+                resolve(-1);
+              }
+            };
+          }),
+      );
+    await expect.poll(cachedEntries, { timeout: 8_000 }).toBeGreaterThanOrEqual(2);
+    const assetRequests: string[] = [];
+    page.on('request', (req) => {
+      if (req.url().includes(`/api/assets/${epub.id}/`)) assetRequests.push(req.url());
+    });
+    await page.reload();
+    await expect(page.locator('.chapter-heading-title')).toHaveText('第一章 行间注释');
+    await expect(page.locator('.chapter-body img[data-local-cache="hit"]')).toHaveCount(3);
+    await expect
+      .poll(() =>
+        page.evaluate(() =>
+          Array.from(document.querySelectorAll<HTMLImageElement>('.chapter-body img')).every(
+            (img) => img.complete && img.naturalWidth > 0 && img.src.startsWith('blob:'),
+          ),
+        ),
+      )
+      .toBe(true);
+    expect(assetRequests).toEqual([]);
+
+    // ---------- Persistent cover cache ----------
+    await page.goto('/');
+    // Wait until the cover is painted and its blob stored locally.
+    await expect
+      .poll(() =>
+        page.evaluate(async (bookId) => {
+          const keys = await new Promise<string[]>((resolve) => {
+            const open = indexedDB.open('goread-media', 1);
+            open.onsuccess = () => {
+              const req = open.result.transaction('images', 'readonly').objectStore('images').getAllKeys();
+              req.onsuccess = () => resolve(req.result as string[]);
+              req.onerror = () => resolve([]);
+            };
+          });
+          return keys.some((key) => key.startsWith(`/api/books/${bookId}/cover`));
+        }, epub.id),
+      )
+      .toBe(true);
+    const coverRequests: string[] = [];
+    page.on('request', (req) => {
+      if (req.url().includes(`/api/books/${epub.id}/cover`)) coverRequests.push(req.url());
+    });
+    await page.reload();
+    await expect(page.locator('.book-card').first()).toBeVisible();
+    const epubCoverImage = page.locator(`img[data-cover-src*="/api/books/${epub.id}/cover"]`).first();
+    await expect(epubCoverImage).toBeVisible();
+    await expect
+      .poll(() =>
+        epubCoverImage.evaluate((node) => {
+          const img = node as HTMLImageElement;
+          return img.complete && img.naturalWidth > 0 && img.src.startsWith('blob:');
+        }),
+      )
+      .toBe(true);
+    expect(coverRequests).toEqual([]);
   });
 });

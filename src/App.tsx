@@ -16,11 +16,9 @@ function NotFoundPage() {
       <div className="state-icon">
         <Compass size={28} />
       </div>
-      <div className="eyebrow">LOST PAGE · 404</div>
-      <h2>这一页不在书里</h2>
-      <p>你访问的页面可能已经移动，或者从未存在。回到书架，继续读刚才的故事吧。</p>
+      <h2>页面不存在</h2>
       <Link to="/" className="btn btn-primary">
-        <ArrowLeft size={16} /> 回到我的书架
+        <ArrowLeft size={16} /> 返回书架
       </Link>
     </div>
   );

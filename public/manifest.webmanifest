@@ -1,7 +1,7 @@
 {
-  "name": "墨读 GoRead · 私人小说阅读器",
-  "short_name": "墨读",
-  "description": "自托管、多格式、多端同步的个人小说阅读器。把故事带在身边，让阅读自然发生。",
+  "name": "灯下 · 私人阅读器",
+  "short_name": "灯下",
+  "description": "自托管、多格式、多端同步的个人阅读器。",
   "lang": "zh-CN",
   "dir": "ltr",
   "start_url": "/",
@@ -9,8 +9,8 @@
   "display": "standalone",
   "display_override": ["standalone", "minimal-ui"],
   "orientation": "any",
-  "background_color": "#f4efe6",
-  "theme_color": "#20352e",
+  "background_color": "#0d1015",
+  "theme_color": "#0d1015",
   "categories": ["books", "entertainment", "utilities"],
   "icons": [
     {

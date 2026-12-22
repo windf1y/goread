@@ -1,4 +1,4 @@
-# 墨读 GoRead 单机部署编排（Docker Compose v2，单进程，无 cluster）
+# 灯下 GoRead 单机部署编排（Docker Compose v2，单进程，无 cluster）
 # 首次使用：./deploy.sh（推荐，自动生成 .env 并等待健康检查）
 # 或手动：  cp .env.example .env && docker compose up -d --build
 # 停止（保留数据）：docker compose down

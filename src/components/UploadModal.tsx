@@ -168,16 +168,11 @@ export function UploadModal({
       size="lg"
       className="upload-modal"
       icon={<CloudUpload size={22} />}
-      title="上传到书架"
-      subtitle="支持 EPUB、TXT、PDF、MOBI、AZW3、FB2、HTML 与 Markdown，可一次选择多本。"
+      title="上传书籍"
       footer={
         <>
           <div className="upload-footer-note">
-            {busy
-              ? '正在上传并解析，请保持页面打开…'
-              : succeeded.length > 0
-                ? `已成功入库 ${succeeded.length} 本${failed.length ? `，${failed.length} 本未上传` : ''}`
-                : '书籍原文件与解析结果都只保存在你的服务器上。'}
+            {busy ? '上传并解析中…' : succeeded.length > 0 ? `已上传 ${succeeded.length} 本${failed.length ? `，失败 ${failed.length} 本` : ''}` : ''}
           </div>
           <button type="button" className="btn btn-secondary" onClick={onClose} disabled={busy}>
             {busy ? '处理中…' : succeeded.length > 0 ? '完成' : '关闭'}
@@ -227,16 +222,9 @@ export function UploadModal({
           {busy ? <LoaderCircle size={28} className="spin" /> : <FilePlus2 size={28} />}
         </div>
         <div className="upload-drop-title">
-          {dragActive ? '松开鼠标，把书放进书架' : busy ? '正在处理，请稍候' : '拖拽电子书到这里，或点击选择文件'}
+          {dragActive ? '松开即可上传' : busy ? '正在处理…' : '拖拽文件到这里，或点击选择'}
         </div>
-        <div className="upload-drop-hint">单本最大 {maxUploadMb} MB · 可同时选择多本 · 重复文件会自动识别</div>
-        <div className="upload-format-chips">
-          {(['epub', 'txt', 'pdf', 'mobi', 'azw3', 'fb2', 'html', 'md'] as BookFormat[]).map((format) => (
-            <span key={format} className="format-chip">
-              {format === 'md' ? 'MD' : formatLabel(format)}
-            </span>
-          ))}
-        </div>
+        <div className="upload-drop-hint">单本最大 {maxUploadMb} MB · 可多选 · 自动去重</div>
       </div>
 
       {queue.length > 0 && (
@@ -272,7 +260,7 @@ export function UploadModal({
                         <div className="progress-fill" />
                       </div>
                       <span className="upload-state-text">
-                        <LoaderCircle size={13} className="spin" /> 正在提取目录与正文…
+                        <LoaderCircle size={13} className="spin" /> 正在解析…
                       </span>
                     </div>
                   )}
@@ -280,7 +268,7 @@ export function UploadModal({
                   {item.state === 'success' && item.book && (
                     <div className="upload-success-row">
                       <span className="upload-state-text upload-state-success">
-                        <Check size={14} /> 已入库 · {item.book.chaptersCount > 0 ? `${item.book.chaptersCount} 章` : 'PDF 文档'}
+                        <Check size={14} /> 已入库 · {item.book.chaptersCount > 0 ? `${item.book.chaptersCount} 章` : 'PDF'}
                         {item.book.wordCount > 0 ? ` · ${item.book.wordCount.toLocaleString('zh-CN')} 字` : ''}
                       </span>
                       <button

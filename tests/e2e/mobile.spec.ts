@@ -16,7 +16,7 @@ test.use({
   hasTouch: true,
 });
 
-test.describe('墨读 GoRead · Huawei phone viewport', () => {
+test.describe('灯下 GoRead · Huawei phone viewport', () => {
   test.beforeAll(() => {
     fs.mkdirSync('artifacts/e2e', { recursive: true });
   });

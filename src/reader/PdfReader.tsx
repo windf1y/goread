@@ -35,6 +35,7 @@ import { api } from '../api';
 import { useApp } from '../context/AppContext';
 import { cn, isTypingTarget, localDay } from '../utils';
 import { BookmarksPanel, type ReaderLocation } from './BookmarksPanel';
+import { readDirtyLocalProgress } from './progressCache';
 import { useProgressSaver, type SaveState } from './useProgressSaver';
 import { useWakeLock } from './useWakeLock';
 
@@ -82,7 +83,7 @@ async function resolveOutline(doc: PDFDocumentProxy, items: RawOutlineItem[], de
 
 function classifyPdfError(error: unknown): string {
   const name = (error as { name?: string } | null)?.name;
-  if (name === 'PasswordException') return '这份 PDF 受密码保护，墨读暂不支持解密受保护的文档。';
+  if (name === 'PasswordException') return '这份 PDF 受密码保护，暂不支持打开。';
   if (name === 'InvalidPDFException') return 'PDF 文件的内容不完整或已损坏，无法打开。';
   if (name === 'MissingPDFException') return '找不到 PDF 原文件，它可能已从服务器上被移除。';
   return 'PDF 加载失败，请确认文件完整有效后重试。';
@@ -90,7 +91,7 @@ function classifyPdfError(error: unknown): string {
 
 function PdfSaveBadge({ state }: { state: SaveState }) {
   return (
-    <span className={cn('reader-save-badge', `is-${state}`)} title="PDF 页码会保存在服务器并同步到其他设备">
+    <span className={cn('reader-save-badge', `is-${state}`)} title="已保存到本地并同步">
       {state === 'saving' ? (
         <LoaderCircle size={14} className="spin" />
       ) : state === 'error' ? (
@@ -98,7 +99,7 @@ function PdfSaveBadge({ state }: { state: SaveState }) {
       ) : (
         <CloudCheck size={14} />
       )}
-      <span>{state === 'saving' ? '保存中' : state === 'error' ? '重试中' : '已同步'}</span>
+      <span>{state === 'saving' ? '同步中' : state === 'error' ? '重试中' : '已同步'}</span>
     </span>
   );
 }
@@ -111,6 +112,10 @@ export function PdfReader({ book }: { book: BookDetail }) {
   const [initialTarget] = useState(() => {
     const fromUrl = Number.parseInt(searchParams.get('page') ?? '', 10);
     if (Number.isFinite(fromUrl) && fromUrl >= 1) return fromUrl;
+    const local = readDirtyLocalProgress(book.id);
+    if (local && typeof local.pageNumber === 'number' && Number.isFinite(local.pageNumber) && local.pageNumber >= 1) {
+      return Math.round(local.pageNumber);
+    }
     return Math.max(1, book.pdfPage || 1);
   });
 
@@ -152,7 +157,7 @@ export function PdfReader({ book }: { book: BookDetail }) {
     upsertBook,
   );
   const queueSavePage = useCallback(
-    (page: number, total: number, delay = 420) => {
+    (page: number, total: number, delay = 160) => {
       queueSave({ pageNumber: page, pageCount: total }, delay);
     },
     [queueSave],
@@ -239,7 +244,7 @@ export function PdfReader({ book }: { book: BookDetail }) {
     }
     if (initialSavedRef.current) return;
     initialSavedRef.current = true;
-    queueSavePage(pageRef.current, numPages, 420);
+    queueSavePage(pageRef.current, numPages, 140);
   }, [numPages, pdf, queueSavePage]);
 
   // Measure available width for fit-to-width.
@@ -326,7 +331,7 @@ export function PdfReader({ book }: { book: BookDetail }) {
       if (next === pageRef.current) return;
       pageRef.current = next;
       setPageNumber(next);
-      if (opts.save !== false) queueSavePage(next, total, 420);
+      if (opts.save !== false) queueSavePage(next, total, 160);
     },
     [queueSavePage],
   );
@@ -475,9 +480,9 @@ export function PdfReader({ book }: { book: BookDetail }) {
 
   useEffect(() => {
     const previous = document.title;
-    document.title = `${liveBook.title}${numPages ? ` · 第 ${pageNumber} 页` : ''} - 墨读`;
+    document.title = `${liveBook.title}${numPages ? ` · 第 ${pageNumber} 页` : ''} - 灯下`;
     return () => {
-      document.title = previous || '墨读 GoRead · 私人书房';
+      document.title = previous || '灯下';
     };
   }, [liveBook.title, numPages, pageNumber]);
 
@@ -579,7 +584,6 @@ export function PdfReader({ book }: { book: BookDetail }) {
               <FileText size={28} />
             </div>
             <h2>正在打开 PDF…</h2>
-            <p>首次打开会加载 PDF 渲染引擎，内容只从你的服务器读取。</p>
             <span className="pdf-loading-note">
               <LoaderCircle size={15} className="spin" /> 正在加载《{liveBook.title}》
             </span>
@@ -635,7 +639,6 @@ export function PdfReader({ book }: { book: BookDetail }) {
                     <LoaderCircle size={13} className="spin" /> 正在渲染…
                   </span>
                 )}
-                <span className="pdf-toolbar-tip">PDF 原文渲染 · 页码自动同步</span>
               </div>
             </div>
 
@@ -712,10 +715,7 @@ export function PdfReader({ book }: { book: BookDetail }) {
           <div className="reader-drawer-backdrop" onMouseDown={() => setDrawer(null)} />
           <aside className={cn('reader-drawer', 'reader-drawer-pdf', `reader-drawer-${drawer}`)} role="dialog" aria-label={drawerTitle}>
             <div className="reader-drawer-head">
-              <div>
-                <div className="reader-drawer-eyebrow">{drawer === 'outline' ? 'PDF OUTLINE' : 'MARGINALIA'}</div>
-                <h2>{drawerTitle}</h2>
-              </div>
+              <h2>{drawerTitle}</h2>
               <button type="button" className="reader-icon-btn" onClick={() => setDrawer(null)} aria-label="关闭面板">
                 <X size={19} />
               </button>
@@ -727,8 +727,7 @@ export function PdfReader({ book }: { book: BookDetail }) {
                     <div className="panel-empty-icon">
                       <ListTree size={24} />
                     </div>
-                    <h4>这份 PDF 没有内嵌目录</h4>
-                    <p>你仍然可以使用底部的页码跳转在 {numPages} 页之间快速移动，也可以把常看的页面加入书签。</p>
+                    <h4>没有内嵌目录</h4>
                   </div>
                 ) : (
                   <div className="pdf-outline-list">

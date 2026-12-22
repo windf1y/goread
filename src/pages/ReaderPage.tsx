@@ -54,7 +54,7 @@ export function ReaderPage() {
         </div>
         <div className="reader-boot-text">
           <BookOpen size={17} />
-          正在翻开书页…
+          正在打开…
         </div>
       </div>
     );
@@ -66,8 +66,8 @@ export function ReaderPage() {
         <div className="reader-boot-mark">
           <BookOpen size={26} />
         </div>
-        <h1>没能打开这本书</h1>
-        <p>{error ?? '书籍不存在，可能已从书架中移除。'}</p>
+        <h1>无法打开这本书</h1>
+        <p>{error ?? '书籍不存在或已被移除。'}</p>
         <div className="reader-error-actions">
           <button type="button" className="btn btn-primary" onClick={() => void load()}>
             <RefreshCw size={15} /> 重试

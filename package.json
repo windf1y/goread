@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "墨读 GoRead — 自托管、多格式、多端同步的个人小说阅读器",
+  "description": "灯下 — 自托管、多格式、多端同步的个人阅读器",
   "engines": {
     "node": ">=22.13.0"
   },

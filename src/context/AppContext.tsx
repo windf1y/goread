@@ -15,6 +15,41 @@ import {
   type SyncEvent,
 } from '../../shared/types';
 import { api, device, subscribeSync } from '../api';
+import { readLocalJson, writeLocalJson } from '../cache/localStore';
+import { evictBookMedia } from '../cache/mediaCache';
+
+const BOOKS_CACHE_KEY = 'goread.books.cache.v2';
+const PREFS_CACHE_KEY = 'goread.preferences.cache.v2';
+
+interface CachedPreferences {
+  preferences: Preferences;
+  pending: boolean;
+  updatedAt: number;
+}
+
+function readInitialBooks(): Book[] {
+  const cached = readLocalJson<Book[]>(BOOKS_CACHE_KEY, [], Array.isArray);
+  return cached.filter((book) => Boolean(book && typeof book.id === 'string' && typeof book.title === 'string'));
+}
+
+function readInitialPreferences(): { preferences: Preferences; pending: Preferences | null } {
+  const cached = readLocalJson<Partial<CachedPreferences> | null>(PREFS_CACHE_KEY, null);
+  if (!cached || typeof cached !== 'object' || !cached.preferences || typeof cached.preferences !== 'object') {
+    return { preferences: { ...DEFAULT_PREFERENCES }, pending: null };
+  }
+  const stored = cached.preferences as Partial<Preferences>;
+  const merged: Preferences = {
+    ...DEFAULT_PREFERENCES,
+    ...stored,
+    // Pre-dark cached preferences inherit the new dark default once.
+    readerTheme:
+      stored.themeRevision === DEFAULT_PREFERENCES.themeRevision && stored.readerTheme
+        ? stored.readerTheme
+        : DEFAULT_PREFERENCES.readerTheme,
+    themeRevision: DEFAULT_PREFERENCES.themeRevision,
+  };
+  return { preferences: merged, pending: cached.pending ? merged : null };
+}
 
 export type ToastKind = 'success' | 'error' | 'info' | 'warning';
 
@@ -57,18 +92,23 @@ function sortByRecent(books: Book[]): Book[] {
 }
 
 export function AppProvider({ children }: { children: ReactNode }) {
-  const [books, setBooks] = useState<Book[]>([]);
-  const [booksLoading, setBooksLoading] = useState(true);
+  const initialBooksRef = useRef<Book[] | null>(null);
+  if (initialBooksRef.current === null) initialBooksRef.current = readInitialBooks();
+  const initialPrefsRef = useRef<{ preferences: Preferences; pending: Preferences | null } | null>(null);
+  if (initialPrefsRef.current === null) initialPrefsRef.current = readInitialPreferences();
+
+  const [books, setBooks] = useState<Book[]>(initialBooksRef.current);
+  const [booksLoading, setBooksLoading] = useState(initialBooksRef.current.length === 0);
   const [booksError, setBooksError] = useState<string | null>(null);
-  const [preferences, setPreferencesState] = useState<Preferences>(DEFAULT_PREFERENCES);
+  const [preferences, setPreferencesState] = useState<Preferences>(initialPrefsRef.current.preferences);
   const [syncStatus, setSyncStatus] = useState<'connected' | 'reconnecting'>('reconnecting');
   const [lastSyncAt, setLastSyncAt] = useState<number | null>(null);
   const [toasts, setToasts] = useState<ToastItem[]>([]);
   const toastIdRef = useRef(1);
   const toastTimers = useRef(new Map<number, number>());
-  const preferencesRef = useRef<Preferences>(DEFAULT_PREFERENCES);
+  const preferencesRef = useRef<Preferences>(initialPrefsRef.current.preferences);
   const prefTimerRef = useRef<number | null>(null);
-  const prefPendingRef = useRef<Preferences | null>(null);
+  const prefPendingRef = useRef<Preferences | null>(initialPrefsRef.current.pending);
   const prefInFlightRef = useRef(false);
   const prefInFlightPayloadRef = useRef<Preferences | null>(null);
   const prefRetryDelayRef = useRef(0);
@@ -109,6 +149,11 @@ export function AppProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  // Persist the shelf snapshot locally for instant boots and offline viewing.
+  useEffect(() => {
+    writeLocalJson(BOOKS_CACHE_KEY, books);
+  }, [books]);
+
   const upsertBook = useCallback((book: Book, prepend = false) => {
     setBooks((prev) => {
       const index = prev.findIndex((b) => b.id === book.id);
@@ -123,6 +168,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
 
   const removeBook = useCallback((id: string) => {
     setBooks((prev) => prev.filter((b) => b.id !== id));
+    void evictBookMedia(id);
   }, []);
 
   const flushPreferencesRef = useRef<() => Promise<void>>(async () => undefined);
@@ -152,6 +198,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
         // newest optimistic value and send it immediately.
         if (prefTimerRef.current === null) schedulePreferences(0);
       } else {
+        const record: CachedPreferences = { preferences: pending, pending: false, updatedAt: Date.now() };
+        writeLocalJson(PREFS_CACHE_KEY, record);
         setPreferencesSyncState('saved');
       }
     } catch {
@@ -176,6 +224,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
       preferencesRef.current = next;
       setPreferencesState(next);
       prefPendingRef.current = next;
+      const record: CachedPreferences = { preferences: next, pending: true, updatedAt: Date.now() };
+      writeLocalJson(PREFS_CACHE_KEY, record);
       prefRetryDelayRef.current = 0;
       schedulePreferences();
     },
@@ -186,6 +236,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
     preferencesRef.current = { ...DEFAULT_PREFERENCES };
     setPreferencesState({ ...DEFAULT_PREFERENCES });
     prefPendingRef.current = { ...DEFAULT_PREFERENCES };
+    const record: CachedPreferences = { preferences: { ...DEFAULT_PREFERENCES }, pending: true, updatedAt: Date.now() };
+    writeLocalJson(PREFS_CACHE_KEY, record);
     prefRetryDelayRef.current = 0;
     schedulePreferences();
   }, [schedulePreferences]);
@@ -194,6 +246,9 @@ export function AppProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let cancelled = false;
     (async () => {
+      // Preferences changed while the previous tab was offline: persist the
+      // local pending value even if refreshing the shelf is slow.
+      if (prefPendingRef.current) schedulePreferences(60);
       await refreshBooks();
       try {
         const { preferences: prefs } = await api.getPreferences();
@@ -206,6 +261,12 @@ export function AppProvider({ children }: { children: ReactNode }) {
           preferencesRef.current = { ...DEFAULT_PREFERENCES, ...prefs };
           setPreferencesState({ ...DEFAULT_PREFERENCES, ...prefs });
           setPreferencesSyncState('saved');
+          const record: CachedPreferences = {
+            preferences: { ...DEFAULT_PREFERENCES, ...prefs },
+            pending: false,
+            updatedAt: Date.now(),
+          };
+          writeLocalJson(PREFS_CACHE_KEY, record);
         }
       } catch {
         // Defaults remain usable if preferences can't be fetched.
@@ -214,7 +275,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
     return () => {
       cancelled = true;
     };
-  }, [refreshBooks]);
+  }, [refreshBooks, schedulePreferences]);
 
   // Realtime sync -------------------------------------------------------------
   useEffect(() => {
@@ -243,6 +304,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
             preferencesRef.current = merged;
             setPreferencesState(merged);
             setPreferencesSyncState('saved');
+            const record: CachedPreferences = { preferences: merged, pending: false, updatedAt: Date.now() };
+            writeLocalJson(PREFS_CACHE_KEY, record);
           }
         }
         window.dispatchEvent(new CustomEvent<SyncEvent>('goread:sync', { detail: event }));
@@ -262,6 +325,8 @@ export function AppProvider({ children }: { children: ReactNode }) {
                 preferencesRef.current = merged;
                 setPreferencesState(merged);
                 setPreferencesSyncState('saved');
+                const record: CachedPreferences = { preferences: merged, pending: false, updatedAt: Date.now() };
+                writeLocalJson(PREFS_CACHE_KEY, record);
               }
             })
             .catch(() => undefined);

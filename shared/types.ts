@@ -16,10 +16,15 @@ export interface Preferences {
   readingMode: ReadingMode;
   letterSpacing: number;
   keepScreenAwake: boolean;
+  /**
+   * Internal palette revision. Bumping it lets existing installations migrate
+   * from the old light default to the dark reading room exactly once.
+   */
+  themeRevision: number;
 }
 
 export const DEFAULT_PREFERENCES: Preferences = {
-  readerTheme: 'paper',
+  readerTheme: 'night',
   fontFamily: 'serif',
   fontSize: 19,
   lineHeight: 1.85,
@@ -28,6 +33,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   readingMode: 'paged',
   letterSpacing: 0.01,
   keepScreenAwake: true,
+  themeRevision: 2,
 };
 
 export interface Book {

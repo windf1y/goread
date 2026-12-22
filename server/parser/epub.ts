@@ -69,6 +69,122 @@ function safeXml(xml: string): string {
     .replace(/&hellip;/g, '&#8230;');
 }
 
+const INLINE_FORMATTING_TAGS = new Set([
+  'a', 'span', 'sup', 'sub', 'em', 'strong', 'b', 'i', 'small', 'font', 'code', 'u', 's', 'mark',
+]);
+const TEXT_BLOCK_SELECTOR = 'p, li, td, th, h1, h2, h3, h4, h5, h6, figcaption, blockquote, dt, dd';
+
+function stripWhitespace(value: string): string {
+  return value.replace(/[\s\u00a0\u200b]+/g, '');
+}
+
+function decodeAnchor(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+/**
+ * EPUB files commonly embed tiny inline images for footnote markers, publisher
+ * ornaments or inline math. Those images must stay in the text flow. The
+ * generic reader styles render every <img> as a large block illustration, which
+ * turns a 1em "注" marker into a full-width picture and breaks the paragraph.
+ *
+ * This pass runs on already-sanitized chapter markup and adds only controlled
+ * class/data attributes. It also resolves links pointing at another spine
+ * document (e.g. a chapter's endnotes file) so the reader can jump there.
+ */
+function enhanceEpubChapterHtml(
+  html: string,
+  itemDir: string,
+  chapterIndex: number,
+  chapterIndexByPath: Map<string, number>,
+): string {
+  const $ = cheerio.load(`<div id="__goread_epub_chapter">${html}</div>`, null, false);
+  const root = $('#__goread_epub_chapter');
+
+  root.find('a[href]').each((_, el) => {
+    const $anchor = $(el);
+    const href = ($anchor.attr('href') ?? '').trim();
+    if (!href || /^[a-z][a-z0-9+.-]*:/i.test(href) || href.startsWith('//')) return;
+    const hashAt = href.indexOf('#');
+    const rawPath = (hashAt >= 0 ? href.slice(0, hashAt) : href).split('?')[0];
+    const anchor = hashAt >= 0 ? decodeAnchor(href.slice(hashAt + 1)) : '';
+    let targetIndex = chapterIndex;
+    if (rawPath) {
+      const resolved = resolveZipPath(itemDir, rawPath);
+      const found = resolved ? chapterIndexByPath.get(resolved) ?? chapterIndexByPath.get(resolved.toLowerCase()) : undefined;
+      if (found === undefined) return;
+      targetIndex = found;
+    }
+    if (!anchor && targetIndex === chapterIndex) return;
+    $anchor.addClass('goread-internal-link');
+    if (targetIndex === chapterIndex) {
+      $anchor.attr('href', `#${anchor}`);
+    } else {
+      // Keep href a harmless in-page fragment; the reader uses these data
+      // attributes to load the target spine document and then that anchor.
+      $anchor.attr('href', anchor ? `#${anchor}` : '#');
+      $anchor.attr('data-goread-chapter', String(targetIndex));
+      if (anchor) $anchor.attr('data-goread-anchor', anchor);
+    }
+    const looksLikeNoteRef =
+      $anchor.closest('sup, sub').length > 0 ||
+      $anchor.find('img').length > 0 ||
+      /^(?:note|fn|foot|endnote|ref|cnnote|[注註])/i.test(anchor) ||
+      /注释|註釋|脚注|腳註/.test(anchor);
+    if (looksLikeNoteRef) $anchor.addClass('goread-noteref');
+  });
+
+  root.find('img').each((_, el) => {
+    const $img = $(el);
+    let inline = false;
+    const $block = $img.closest(TEXT_BLOCK_SELECTOR);
+    if ($block.length) {
+      // Text living beside the picture inside the same paragraph/table cell/etc.
+      // means the picture is part of that line (marker/emoji/formula), not a
+      // standalone illustration.
+      const surroundingText = stripWhitespace(
+        $block.clone().find('img, svg, picture').remove().end().text(),
+      );
+      inline = surroundingText.length > 0;
+    } else {
+      // Some producers wrap each paragraph in a <div> instead of a <p>.
+      let branch: AnyNode = el;
+      let parent = (el as unknown as { parent?: AnyNode | null }).parent ?? null;
+      while (parent && INLINE_FORMATTING_TAGS.has(localName(parent))) {
+        branch = parent;
+        parent = (parent as unknown as { parent?: AnyNode | null }).parent ?? null;
+      }
+      if (parent) {
+        for (const sibling of (parent as unknown as { children?: AnyNode[] }).children ?? []) {
+          if (sibling === branch) continue;
+          if ((sibling as unknown as { type?: string }).type === 'text') {
+            const value = (sibling as unknown as { data?: string }).data ?? '';
+            if (stripWhitespace(value)) {
+              inline = true;
+              break;
+            }
+          }
+        }
+      }
+    }
+    if (inline) {
+      $img.addClass('goread-inline-img');
+      $img.attr('loading', 'eager');
+      $img.removeAttr('width').removeAttr('height');
+    } else {
+      $img.addClass('goread-block-img');
+      const $block = $img.closest('p');
+      if ($block.length) $block.addClass('goread-image-only');
+    }
+  });
+
+  return root.html() ?? html;
+}
+
 export function parseEpub(tmpPath: string, ctx: ParseContext): ParsedBook {
   let zip: AdmZip;
   try {
@@ -241,6 +357,10 @@ export function parseEpub(tmpPath: string, ctx: ParseContext): ParsedBook {
 
   const chapters: ParsedChapter[] = [];
   const imageOnlyChapters: ParsedChapter[] = [];
+  const chapterDirs: string[] = [];
+  const chapterPaths: string[] = [];
+  const imageOnlyDirs: string[] = [];
+  const imageOnlyPaths: string[] = [];
   for (const item of spineItems) {
     const entry = findEntry(item.fullPath);
     if (!entry) continue;
@@ -302,13 +422,29 @@ export function parseEpub(tmpPath: string, ctx: ParseContext): ParsedBook {
     if (!hasText) {
       // Cover/title pages are usually images only. Keep them as a fallback for
       // image-only books (comics), but leave them out of normal novel spines.
-      if (/<img\b/i.test(finalHtml)) imageOnlyChapters.push(parsedChapter);
+      if (/<img\b/i.test(finalHtml)) {
+        imageOnlyChapters.push(parsedChapter);
+        imageOnlyDirs.push(itemDir);
+        imageOnlyPaths.push(item.fullPath);
+      }
       continue;
     }
+    chapterDirs.push(itemDir);
+    chapterPaths.push(item.fullPath);
     chapters.push(parsedChapter);
   }
-  if (!chapters.length && imageOnlyChapters.length) chapters.push(...imageOnlyChapters);
+  if (!chapters.length && imageOnlyChapters.length) {
+    chapters.push(...imageOnlyChapters);
+    chapterDirs.push(...imageOnlyDirs);
+    chapterPaths.push(...imageOnlyPaths);
+  }
   if (!chapters.length) throw new ParserError('INVALID_EPUB', '没有从 EPUB 中解析出可阅读的正文章节。');
+  const chapterIndexByPath = new Map<string, number>();
+  chapterPaths.forEach((chapterPath, index) => chapterIndexByPath.set(chapterPath, index));
+  for (let index = 0; index < chapters.length; index++) {
+    const decorated = enhanceEpubChapterHtml(chapters[index].html, chapterDirs[index] ?? '', index, chapterIndexByPath);
+    chapters[index] = { ...chapters[index], html: decorated };
+  }
 
   // Cover: EPUB3 cover-image property → EPUB2 <meta name="cover"> → guide → heuristic.
   let coverEntry: AdmZip.IZipEntry | undefined;

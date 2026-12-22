@@ -31,8 +31,13 @@ export function formatWords(count: number): string {
 export function formatPercent(progress: number): string {
   const p = clamp(progress, 0, 1);
   if (p >= 0.9995) return '100%';
-  if (p > 0 && p < 0.001) return '<0.1%';
-  return `${Math.floor(p * 100)}%`;
+  if (p <= 0) return '0%';
+  // One decimal of precision: a whole percentage point can span many pages in
+  // a long book. Flooring also avoids showing 100% before the final page.
+  const tenths = Math.floor(p * 1000 + 1e-6);
+  if (tenths <= 0) return '<0.1%';
+  const value = tenths / 10;
+  return Number.isInteger(value) ? `${value.toFixed(0)}%` : `${value.toFixed(1)}%`;
 }
 
 export function formatDate(iso: string | null | undefined, withTime = false): string {

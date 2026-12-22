@@ -170,9 +170,7 @@ export function StatsPage() {
   return (
     <div className="stats-page">
       <PageHeader
-        eyebrow="READING TRAIL · 阅读足迹"
         title="阅读足迹"
-        description="每一段安静读完的时间，都在这里留下刻度。"
         actions={
           <button
             type="button"
@@ -181,7 +179,7 @@ export function StatsPage() {
             disabled={refreshing}
           >
             <RefreshCw size={16} className={cn(refreshing && 'spin')} />
-            刷新数据
+            刷新
           </button>
         }
       />
@@ -204,9 +202,9 @@ export function StatsPage() {
             <span className="stat-card-label">累计阅读</span>
           </div>
           <div className="stat-card-value">{formatDuration(stats.readingSecondsTotal)}</div>
-          <div className="stat-card-sub">
-            {stats.readingSecondsToday > 0 ? `今天读了 ${formatDuration(stats.readingSecondsToday)}` : '今天还没有翻开书'}
-          </div>
+          {stats.readingSecondsToday > 0 && (
+            <div className="stat-card-sub">今天 {formatDuration(stats.readingSecondsToday)}</div>
+          )}
         </div>
         <div className="stat-card stat-card-sage">
           <div className="stat-card-top">
@@ -216,7 +214,6 @@ export function StatsPage() {
             <span className="stat-card-label">本周阅读</span>
           </div>
           <div className="stat-card-value">{formatDuration(stats.readingSecondsWeek)}</div>
-          <div className="stat-card-sub">最近七天 · 每天专注阅读的累计时间</div>
         </div>
         <div className="stat-card stat-card-gold">
           <div className="stat-card-top">
@@ -229,7 +226,6 @@ export function StatsPage() {
             {stats.activeDays}
             <small>天</small>
           </div>
-          <div className="stat-card-sub">所有留下阅读记录的日子</div>
         </div>
         <div className="stat-card stat-card-ink">
           <div className="stat-card-top">
@@ -242,9 +238,7 @@ export function StatsPage() {
             {stats.finishedBooks}
             <small>本</small>
           </div>
-          <div className="stat-card-sub">
-            共 {Math.max(stats.totalBooks, books.length)} 本藏书 · 累计 {formatCount(stats.totalWords)} 字
-          </div>
+          <div className="stat-card-sub">共 {Math.max(stats.totalBooks, books.length)} 本书</div>
         </div>
       </div>
 
@@ -252,7 +246,6 @@ export function StatsPage() {
         <section className="stats-panel stats-chart-panel">
           <div className="stats-panel-head">
             <div>
-              <div className="eyebrow">LAST 7 DAYS</div>
               <h2>最近七天阅读时长</h2>
             </div>
             <div className="stats-panel-total">
@@ -284,25 +277,15 @@ export function StatsPage() {
             })}
             {allWeekZero && (
               <div className="weekly-empty-overlay">
-                <span className="weekly-empty-icon">
-                  <ChartNoAxesColumnIncreasing size={22} />
-                </span>
-                <div>
-                  <b>这周还没有阅读记录</b>
-                  <p>翻开一本书读上几分钟，这里就会亮起第一根柱子。</p>
-                </div>
+                <b>最近七天暂无阅读记录</b>
               </div>
             )}
           </div>
-          <p className="stats-panel-foot">
-            阅读时长按实际停留并阅读的时间计算，仅在阅读器保持打开时累计，并随书籍、章节一起保存在服务器。
-          </p>
         </section>
 
         <section className="stats-panel stats-format-panel">
           <div className="stats-panel-head">
             <div>
-              <div className="eyebrow">COLLECTION</div>
               <h2>藏书格式</h2>
             </div>
             <span className="stats-format-total">{formatTotal} 本</span>
@@ -310,7 +293,7 @@ export function StatsPage() {
           {formatEntries.length === 0 ? (
             <div className="format-empty">
               <HardDrive size={24} />
-              <p>书架还是空的。上传第一本书后，这里会显示你的藏书构成。</p>
+              <p>暂无书籍</p>
             </div>
           ) : (
             <div className="format-bars">
@@ -330,26 +313,18 @@ export function StatsPage() {
               ))}
             </div>
           )}
-          <div className="format-note">
-            <span className="format-note-mark">✦</span>
-            <p>支持 EPUB、TXT、PDF、MOBI、AZW3、FB2、HTML、Markdown 等格式，上传后统一在同一座书架中管理与阅读。</p>
-          </div>
         </section>
       </div>
 
       <section className="stats-panel devices-panel">
         <div className="stats-panel-head">
           <div>
-            <div className="eyebrow">SYNC DEVICES</div>
             <h2>同步设备</h2>
           </div>
           <span className="devices-count-pill">
-            <span className="sync-dot" /> {devices.length} 台设备已连接
+            <span className="sync-dot" /> {devices.length} 台
           </span>
         </div>
-        <p className="devices-intro">
-          在手机、平板或电脑的浏览器中打开同一个墨读地址，设备会自动登记在这里。上传书籍、阅读进度、书签笔记与排版偏好都会实时互通，不需要注册账号。
-        </p>
         <div className="devices-list">
           {devices.map((device) => {
             const isCurrent = device.id === deviceId || device.isCurrent;
@@ -365,9 +340,9 @@ export function StatsPage() {
                     {isCurrent && <span className="current-device-badge">当前设备</span>}
                   </div>
                   <div className="device-row-sub">
-                    最近同步 · {relativeTime(device.lastSeenAt)}
+                    {relativeTime(device.lastSeenAt)}同步
                     <span>·</span>
-                    首次加入 {new Date(device.createdAt).toLocaleDateString('zh-CN')}
+                    加入于 {new Date(device.createdAt).toLocaleDateString('zh-CN')}
                   </div>
                 </div>
                 {isCurrent ? (
@@ -406,10 +381,6 @@ export function StatsPage() {
               </div>
             );
           })}
-        </div>
-        <div className="devices-footnote">
-          <span className="sync-dot" />
-          进度以服务器为准：在任意设备上的阅读位置都会通知其他设备。移除设备只会清理设备列表，不会删除书库或阅读记录。
         </div>
       </section>
     </div>

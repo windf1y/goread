@@ -195,7 +195,32 @@ describe('Library API, formats and file handling', () => {
     const list = await client.request('/api/books', { device: DEVICE_A });
     expect(list.body.books).toEqual([]);
     const prefs = await client.request('/api/preferences');
-    expect(prefs.body.preferences.readerTheme).toBe('paper');
+    expect(prefs.body.preferences.readerTheme).toBe('night');
+    expect(prefs.body.preferences.themeRevision).toBe(2);
+  });
+
+  it('migrates the legacy light default preferences once without touching explicit choices afterwards', async () => {
+    const { DatabaseSync } = await import('node:sqlite');
+    const db = new DatabaseSync(path.join(test.dataDir, 'goread.db'));
+    try {
+      db.prepare('UPDATE preferences SET value = ? WHERE id = 1').run(
+        JSON.stringify({ readerTheme: 'paper', fontFamily: 'serif', fontSize: 19, readingMode: 'paged' }),
+      );
+    } finally {
+      db.close();
+    }
+    const migrated = await client.request('/api/preferences');
+    expect(migrated.body.preferences.readerTheme).toBe('night');
+    expect(migrated.body.preferences.themeRevision).toBe(2);
+    // Once migrated, an explicit light theme is a real user choice and sticks.
+    const chosen = await client.request('/api/preferences', {
+      method: 'PUT',
+      body: { readerTheme: 'paper', fontSize: 21 },
+    });
+    expect(chosen.body.preferences.readerTheme).toBe('paper');
+    expect((await client.request('/api/preferences')).body.preferences.readerTheme).toBe('paper');
+    // Restore defaults for following tests in this file.
+    await client.request('/api/preferences', { method: 'PUT', body: { readerTheme: 'night', fontSize: 19 } });
   });
 
   it('uploads TXT, EPUB, PDF, MOBI, FB2, HTML and Markdown; decodes Chinese names', async () => {
@@ -439,6 +464,12 @@ describe('Multi-device sync, progress, bookmarks, notes, preferences and stats',
     const upload = await client.upload(fixtureByFormat('txt'), DEVICE_B);
     expect(upload.status).toBe(201);
     const bookId = upload.body.book.id as string;
+    const chapters = upload.body.book.chapters as { wordCount: number }[];
+    const totalWords = chapters.reduce((sum, chapter) => sum + chapter.wordCount, 0);
+    const weightedProgressAt = (chapterIndex: number, fraction: number) =>
+      (chapters.slice(0, chapterIndex).reduce((sum, chapter) => sum + chapter.wordCount, 0) +
+        fraction * chapters[chapterIndex].wordCount) /
+      totalWords;
     const added = await sseA.waitFor((e) => e.type === 'book.added' && e.bookId === bookId);
     expect(added.deviceId).toBe(DEVICE_B);
     expect(added.payload.book).toMatchObject({ id: bookId, title: '雾港来信' });
@@ -455,7 +486,7 @@ describe('Multi-device sync, progress, bookmarks, notes, preferences and stats',
     expect(progress.body.book.currentChapter).toBe(1);
     expect(progress.body.book.currentFraction).toBe(0.5);
     expect(progress.body.book.status).toBe('reading');
-    expect(progress.body.book.progress).toBeCloseTo(1.5 / 5, 6);
+    expect(progress.body.book.progress).toBeCloseTo(weightedProgressAt(1, 0.5), 6);
     expect(progress.body.book.lastReadAt).toBeTruthy();
     const progressEvent = await sseA.waitFor((e) => e.type === 'progress.updated' && e.bookId === bookId);
     expect(progressEvent.deviceId).toBe(DEVICE_B);
@@ -468,7 +499,7 @@ describe('Multi-device sync, progress, bookmarks, notes, preferences and stats',
       body: { chapterIndex: 3, fraction: 0.25 },
     });
     expect(progressA.body.book.currentChapter).toBe(3);
-    expect(progressA.body.book.progress).toBeCloseTo(3.25 / 5, 6);
+    expect(progressA.body.book.progress).toBeCloseTo(weightedProgressAt(3, 0.25), 6);
 
     // Completion and manual reset.
     const finished = await client.request(`/api/books/${bookId}/progress`, {

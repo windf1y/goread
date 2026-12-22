@@ -23,7 +23,7 @@ const context = createApp({
 });
 
 const server = context.app.listen(port, host, () => {
-  console.log(`\n  墨读 GoRead 已启动`);
+  console.log(`\n  灯下 已启动`);
   console.log(`  ➜ 本机访问:   http://localhost:${port}`);
   console.log(`  ➜ 数据目录:   ${path.resolve(dataDir)}`);
   console.log(`  ➜ 局域网访问: http://<本机局域网 IP>:${port}\n`);

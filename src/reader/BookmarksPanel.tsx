@@ -109,7 +109,7 @@ export function BookmarksPanel({
         excerpt: selection || location.excerpt,
       });
       setBookmarks((prev) => [bookmark, ...prev.filter((item) => item.id !== bookmark.id)]);
-      toast(selection ? '已把选中的文字存为书签' : '已在当前位置添加书签', 'success');
+      toast(selection ? '已保存摘录书签' : '已添加书签', 'success');
     } catch (error) {
       toast(error instanceof Error ? error.message : '添加书签失败', 'error');
     } finally {
@@ -183,7 +183,7 @@ export function BookmarksPanel({
   const grabSelection = () => {
     const selection = currentSelection();
     if (!selection) {
-      toast('先在正文里拖选想引用的文字', 'info');
+      toast('先选中一段文字', 'info');
       return;
     }
     setQuote(selection);
@@ -239,17 +239,12 @@ export function BookmarksPanel({
                 添加书签
               </button>
             </div>
-            <p className="panel-tip">
-              {isPdf ? '书签会记住当前页码，点击书签即可回到这一页。' : '先在正文中选中一段文字再添加书签，可以连同摘录一起保存。'}
-            </p>
-
             {loading ? (
               <PanelLoading />
             ) : bookmarks.length === 0 ? (
               <EmptyPanel
                 icon={<Bookmark size={24} />}
-                title="还没有书签"
-                text="遇到想反复回看的段落或页面，点一下“添加书签”，它会出现在所有设备上。"
+                title="暂无书签"
               />
             ) : (
               <div className="panel-list">
@@ -321,9 +316,9 @@ export function BookmarksPanel({
                   <MessageSquareText size={16} />
                 </span>
                 <div>
-                  <b>写下此刻的想法</b>
+                  <b>新笔记</b>
                   <small>
-                    记录在 {location.chapterTitle || (isPdf ? `第 ${location.pageNumber} 页` : `第 ${location.chapterIndex + 1} 章`)}
+                    {location.chapterTitle || (isPdf ? `第 ${location.pageNumber} 页` : `第 ${location.chapterIndex + 1} 章`)}
                   </small>
                 </div>
               </div>
@@ -338,7 +333,7 @@ export function BookmarksPanel({
               )}
               <textarea
                 className="note-composer-input"
-                placeholder="这段话让你想到了什么？"
+                placeholder="写点什么…"
                 value={noteText}
                 onChange={(event) => setNoteText(event.target.value)}
                 rows={3}
@@ -365,8 +360,7 @@ export function BookmarksPanel({
             ) : notes.length === 0 ? (
               <EmptyPanel
                 icon={<StickyNote size={24} />}
-                title="还没有笔记"
-                text="一句感想、一段摘录，都是阅读留下的刻度。写下第一条笔记吧。"
+                title="暂无笔记"
               />
             ) : (
               <div className="panel-list">
@@ -500,12 +494,12 @@ function PanelLoading() {
   );
 }
 
-function EmptyPanel({ icon, title, text }: { icon: React.ReactNode; title: string; text: string }) {
+function EmptyPanel({ icon, title, text }: { icon: React.ReactNode; title: string; text?: string }) {
   return (
     <div className="panel-empty">
       <div className="panel-empty-icon">{icon}</div>
       <h4>{title}</h4>
-      <p>{text}</p>
+      {text && <p>{text}</p>}
     </div>
   );
 }

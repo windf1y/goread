@@ -144,9 +144,7 @@ export function NotesPage() {
   return (
     <div className="notes-page">
       <PageHeader
-        eyebrow="MARGINALIA · 拾句"
         title="书签与笔记"
-        description="那些让你停下来的句子，和读到那一刻的自己。"
       />
 
       <div className="notes-toolbar">
@@ -204,10 +202,9 @@ export function NotesPage() {
           <div className="state-icon state-icon-paper">
             <Quote size={26} />
           </div>
-          <h2>还没有留下阅读的痕迹</h2>
-          <p>打开任意一本书，在阅读器里添加书签或记下想法，它们都会出现在这里，并在不同设备之间同步。</p>
+          <h2>还没有书签或笔记</h2>
           <button type="button" className="btn btn-primary" onClick={() => navigate('/')}>
-            <BookOpen size={16} /> 去书架挑一本书
+            <BookOpen size={16} /> 去书架
           </button>
         </div>
       ) : filtered.length === 0 ? (
@@ -215,8 +212,7 @@ export function NotesPage() {
           <div className="state-icon">
             <Search size={24} />
           </div>
-          <h2>没有找到相匹配的内容</h2>
-          <p>试试其他关键词，或者切换上方的筛选分类。</p>
+          <h2>没有匹配的结果</h2>
           <button
             type="button"
             className="btn btn-secondary"
@@ -293,9 +289,7 @@ export function NotesPage() {
                       <h3 className="note-card-title">{item.data.title}</h3>
                       {item.data.excerpt ? (
                         <p className="note-card-excerpt">{quoteText(item.data.excerpt, 220)}</p>
-                      ) : (
-                        <p className="note-card-excerpt is-muted">在这个位置留下了一枚书签。</p>
-                      )}
+                      ) : null}
                     </>
                   )}
 

@@ -1,4 +1,6 @@
-"""Generate GoRead PWA icons. Usage: python scripts/gen-icons.py"""
+"""Generate 灯下 (GoRead) PWA icons: a warm lamp over an open book on charcoal.
+Usage: python scripts/gen-icons.py
+"""
 from pathlib import Path
 from PIL import Image, ImageDraw
 
@@ -22,21 +24,21 @@ def draw_icon(size: int, maskable: bool = False, rounded: bool = True) -> Image.
     ss = 4
     n = size * ss
     img = Image.new("RGBA", (n, n), (0, 0, 0, 0))
-    # Vertical/diagonal dark-green gradient background
+    # Vertical/diagonal charcoal gradient background
     grad = Image.new("RGBA", (n, n), (0, 0, 0, 0))
     gp = grad.load()
     for y in range(n):
         for x in range(n):
             t = (x / n * 0.45 + y / n * 0.55)
-            r = int(42 * (1 - t) + 27 * t)
-            g = int(74 * (1 - t) + 49 * t)
-            b = int(62 * (1 - t) + 42 * t)
+            r = int(34 * (1 - t) + 19 * t)
+            g = int(41 * (1 - t) + 25 * t)
+            b = int(52 * (1 - t) + 33 * t)
             gp[x, y] = (r, g, b, 255)
 
     # Soft warm halo
     halo = Image.new("RGBA", (n, n), (0, 0, 0, 0))
     hd = ImageDraw.Draw(halo)
-    hd.ellipse((-n * 0.15, -n * 0.2, n * 0.72, n * 0.68), fill=(214, 150, 99, 37))
+    hd.ellipse((-n * 0.15, -n * 0.2, n * 0.72, n * 0.68), fill=(224, 160, 99, 40))
     halo = halo.filter(__import__("PIL.ImageFilter", fromlist=["GaussianBlur"]).GaussianBlur(n * 0.12))
     grad = Image.alpha_composite(grad, halo)
     img = Image.alpha_composite(img, grad)
@@ -53,7 +55,7 @@ def draw_icon(size: int, maskable: bool = False, rounded: bool = True) -> Image.
     # Ornament rings
     ring = Image.new("RGBA", (n, n), (0, 0, 0, 0))
     rd = ImageDraw.Draw(ring)
-    for rr, alpha, w in ((0.40, 30, 0.005), (0.48, 18, 0.003)):
+    for rr, alpha, w in ((0.40, 30, 0.004), (0.48, 18, 0.003)):
         box = (n * (0.5 - rr), n * (0.45 - rr), n * (0.5 + rr), n * (0.45 + rr))
         rd.ellipse(box, outline=(244, 232, 213, alpha), width=max(1, int(n * w)))
     img = Image.alpha_composite(img, ring)
@@ -74,7 +76,7 @@ def draw_icon(size: int, maskable: bool = False, rounded: bool = True) -> Image.
 
     # Sun / seal
     cx, cy, cr = pt((24, 11.3)), None, unit * 3.25
-    d.ellipse((cx[0] - cr, cx[1] - cr, cx[0] + cr, cx[1] + cr), fill=(215, 136, 95, 255))
+    d.ellipse((cx[0] - cr, cx[1] - cr, cx[0] + cr, cx[1] + cr), fill=(231, 169, 104, 255))
 
     # Left page
     left = (
@@ -83,7 +85,7 @@ def draw_icon(size: int, maskable: bool = False, rounded: bool = True) -> Image.
         + [pt((24, 34.8))]
         + [pt(p) for p in cubic((24, 34.8), (19.8, 32.1), (15.5, 31.5), (10.5, 33.7))]
     )
-    d.polygon(left, fill=(246, 237, 221, 255))
+    d.polygon(left, fill=(244, 231, 208, 255))
     # Right page (slightly darker cream for depth)
     right = (
         [pt((37.5, 15.4))]
@@ -91,12 +93,12 @@ def draw_icon(size: int, maskable: bool = False, rounded: bool = True) -> Image.
         + [pt((24, 34.8))]
         + [pt(p) for p in cubic((24, 34.8), (28.2, 32.1), (32.5, 31.5), (37.5, 33.7))]
     )
-    d.polygon(right, fill=(232, 216, 191, 255))
+    d.polygon(right, fill=(220, 199, 167, 255))
     # Spine
-    d.line([pt((24, 16.7)), pt((24, 34.8))], fill=(191, 169, 138, 255), width=max(2, int(unit * 1.05)))
+    d.line([pt((24, 16.7)), pt((24, 34.8))], fill=(184, 154, 114, 255), width=max(2, int(unit * 1.05)))
 
     # Page text lines
-    line_color = (48, 66, 56, 175)
+    line_color = (59, 47, 34, 160)
     lw = max(2, int(unit * 1.5))
     for offset, half in ((5.1, 4.6), (8.9, 5.2)):
         y = 16.2 + offset

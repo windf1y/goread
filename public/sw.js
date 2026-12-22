@@ -1,6 +1,6 @@
 /* GoRead service worker: app-shell + static resource caching. API data is always network-only. */
-const SHELL_CACHE = 'goread-shell-v2';
-const RUNTIME_CACHE = 'goread-runtime-v2';
+const SHELL_CACHE = 'goread-shell-v3';
+const RUNTIME_CACHE = 'goread-runtime-v3';
 const SHELL_FILES = [
   '/',
   '/offline.html',

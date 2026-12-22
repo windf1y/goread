@@ -1,4 +1,4 @@
-# 墨读 GoRead —— 多阶段生产镜像
+# 灯下 GoRead —— 多阶段生产镜像
 # 构建：docker compose build（或 docker build -t goread:local .）
 # 运行：node dist/server/index.js（需要 Node >= 22.13，因为使用内置 node:sqlite）
 

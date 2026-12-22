@@ -7,6 +7,7 @@ import './styles/base.css';
 import './styles/library.css';
 import './styles/pages.css';
 import './styles/reader.css';
+import './styles/theme.css';
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
