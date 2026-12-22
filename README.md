@@ -4,6 +4,8 @@
 
 **墨读 GoRead** 是一个自托管、多格式、多端同步的私人小说阅读器。它只有一个 Node.js 进程和一个 SQLite 数据库：书籍、封面、阅读进度、书签笔记、阅读偏好和统计全部保存在你自己的服务器上，不依赖任何第三方云服务。
 
+仓库地址：<https://github.com/windf1y/goread>
+
 ![墨读书架](docs/screenshots/library.jpg)
 
 ## 功能一览
@@ -52,18 +54,30 @@
 
 ## 快速开始
 
-### 方式 A：一键 Docker 部署（推荐）
+### 方式 A：`git clone` + Docker Compose（服务器已装 Docker，推荐）
+
+如果服务器已经有 Docker（带 Compose v2），克隆后直接启动即可，**不需要先复制 `.env`**，默认端口 8787、上传上限 100MB、时区 `Asia/Shanghai` 全部可用：
+
+```bash
+git clone https://github.com/windf1y/goread.git
+cd goread
+docker compose up -d --build
+```
+
+如果当前用户没有 Docker 权限，在命令前加 `sudo`（即 `sudo docker compose up -d --build`）。首次构建需要下载基础镜像并运行 `npm ci` + 构建，耗时数分钟；在 2GB 小内存机器上请先看下面的低内存说明 / 先加 swap。
+
+### 方式 B：一键脚本（自动安装 Docker，完全从零）
 
 适合一台干净的 Linux 服务器（Ubuntu / Debian / 常见云主机），脚本会自动检查并安装 Docker、生成 `.env`、构建并启动容器，然后等待健康检查通过并打印访问地址。
 
 ```bash
-# 将项目放到服务器后（例如 /opt/goread）
-cd /opt/goread
-chmod +x deploy.sh
-./deploy.sh
+git clone https://github.com/windf1y/goread.git
+cd goread
+bash deploy.sh
 ```
 
 - 默认访问地址：`http://服务器IP:8787`（手机与电脑在同一局域网可直接用内网 IP）。
+- 已装 Docker 也可以用这个脚本：它会生成 `.env`（缺少时才生成，不覆盖已有配置）、执行 `docker compose up -d --build` 并自动等待健康检查，最后打印内网 / 本机访问地址。
 - 需要公网访问、HTTPS、PWA 安装、反向代理（Caddy / Nginx + Basic Auth）、备份恢复、升级与排错，请直接看 **[部署文档](docs/DEPLOYMENT.md)**，其中每一步都给出了可直接复制的命令。
 - 2 核 2GB 小内存机器**建议先加 2GB swap 再构建**；`deploy.sh` 会给出提示，具体见 [低内存说明](docs/DEPLOYMENT.md#13-低内存机器构建前先加-swap重要)。
 - 脚本生成的 `.env` 默认 `GOREAD_PORT=8787`、`MAX_UPLOAD_MB=100`、`TZ=Asia/Shanghai`；已有 `.env` 时重复运行不会覆盖。
@@ -76,7 +90,7 @@ docker compose up -d --build
 curl http://127.0.0.1:8787/api/health
 ```
 
-### 方式 B：不用 Docker，直接 Node.js 运行
+### 方式 C：不用 Docker，直接 Node.js 运行
 
 需要 **Node.js 24（最低 22.13，因为使用内置 `node:sqlite`）**。项目无原生编译依赖。
 
@@ -213,12 +227,13 @@ npm run test:e2e    # Playwright：12 个桌面与手机视口 E2E 测试（自�
 
 ## 后续发布到 GitHub
 
-仓库已初始化 Git（`main` 分支）并完成本地提交，但尚未配置任何远端。拿到 GitHub 仓库地址后：
+远端已配置为 <https://github.com/windf1y/goread>，当前代码在 `main` 分支。日常更新：
 
 ```bash
-git remote add origin <你的 GitHub 仓库地址>
-git push -u origin main
+# 服务器上（以 /opt/goread 为例）
+cd /opt/goread
+git pull --ff-only
+docker compose up -d --build
 ```
 
-如果使用 GitHub 私有仓库并希望服务器一键拉取，可先在服务器配置 Deploy Key 或 GitHub CLI 登录，再 `git clone` 到 `/opt/goread` 执行 `./deploy.sh`。
-
+数据保存在命名卷 `goread-data`，重建容器不会丢书。推送新的提交后，GitHub Actions 的 **Docker build & smoke test** 流程会在干净 Linux runner 上实际执行 `docker compose up -d --build`、等待健康检查并做上传 / 读取冒烟测试（见 `.github/workflows/docker.yml`）。

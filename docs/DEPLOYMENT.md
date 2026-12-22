@@ -89,9 +89,10 @@ free -h                       # 确认 Swap 已生效
 
 ## 2. 方式 A：一键脚本（推荐）
 
-把整个项目目录放到服务器上，例如 `/opt/goread`（可通过 `git clone`、`scp`、SFTP 或云面板上传解压；以下假设目录为 `/opt/goread`）：
+从 GitHub 公开仓库直接克隆到服务器，例如 `/opt/goread`（也可以 `scp`、SFTP 或云面板上传解压；若当前用户对 `/opt` 没有写权限，可克隆到家目录，并把下文的 `/opt/goread` 换成实际目录）：
 
 ```bash
+git clone https://github.com/windf1y/goread.git /opt/goread
 cd /opt/goread
 chmod +x deploy.sh
 ./deploy.sh
@@ -133,16 +134,17 @@ chmod +x deploy.sh
 
 ## 3. 方式 B：手动 Docker Compose
 
-适合已经装好 Docker 的用户，或想自己掌控每一步的人。需要 Docker Engine 与 **Docker Compose v2**（命令是 `docker compose`，不是旧的 `docker-compose`）：
+适合已经装好 Docker 的用户，或想自己掌控每一步的人。需要 Docker Engine 与 **Docker Compose v2**（命令是 `docker compose`，不是旧的 `docker-compose`）。**服务器已有 Docker 时，克隆后最短只需要 `docker compose up -d --build`，不需要先创建 `.env`**（Compose 内置默认值：端口 8787、上传上限 100MB、时区 Asia/Shanghai）：
 
 ```bash
+git clone https://github.com/windf1y/goread.git /opt/goread
 cd /opt/goread
 
 # 1) 检查 Docker 与 Compose v2
 docker --version
 docker compose version
 
-# 2) 准备配置（按需编辑 .env，例如改端口/上传上限）
+# 2) （可选）准备配置：纯默认值可跳过这一步；需要改端口/上传上限/时区时再执行并编辑 .env
 cp .env.example .env
 
 # 3) 构建镜像并后台启动（首次较慢）
