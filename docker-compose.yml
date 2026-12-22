@@ -1,0 +1,67 @@
+# 墨读 GoRead 单机部署编排（Docker Compose v2，单进程，无 cluster）
+# 首次使用：./deploy.sh（推荐，自动生成 .env 并等待健康检查）
+# 或手动：  cp .env.example .env && docker compose up -d --build
+# 停止（保留数据）：docker compose down
+# 警告：docker compose down -v 会删除 goread-data 卷（全部书籍、笔记、进度），不要随意执行。
+
+name: goread
+
+services:
+  goread:
+    image: goread:local
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: goread
+    init: true
+    restart: unless-stopped
+
+    # 宿主机端口 -> 容器内 8787（容器内 PORT 固定为 8787）。
+    # 如反向代理与应用在同一台机器，可在 .env 设置 GOREAD_PORT=127.0.0.1:8787，
+    # 让应用端口只监听本机回环地址，避免绕过反向代理直接访问。
+    ports:
+      - "${GOREAD_PORT:-8787}:8787"
+
+    environment:
+      DATA_DIR: /data
+      PORT: "8787"
+      HOST: 0.0.0.0
+      # 限制 Node 老生代堆（384MB），配合 mem_limit: 512m 防止小内存机器被吃满
+      NODE_OPTIONS: --max-old-space-size=384
+      # 通用上传上限，默认 100MB：上传流式落盘，但 EPUB/MOBI 等解析仍占内存，512m 容器不宜调大。
+      # TXT/FB2/HTML/Markdown/EPUB/MOBI/AZW3 在程序里另有更低的固定格式上限（不受本变量影响），详见 docs/DEPLOYMENT.md
+      MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-100}
+      # 影响阅读统计的“今天”和应用日志时间；compose 会自动读取项目目录下的 .env
+      TZ: ${TZ:-Asia/Shanghai}
+
+    volumes:
+      # 所有数据都在这个命名卷里：goread.db（+ WAL/SHM）、files/、covers/、assets/、tmp/
+      - goread-data:/data
+
+    # 资源上限：目标机 2 核 2GB 且可用内存不足 700MB，必须给容器设上限，给系统和 Docker 留余量
+    mem_limit: 512m
+    cpus: 1.5
+
+    # 用容器内 Node 自带的 fetch 探测 /api/health（镜像里不需要 curl/wget）
+    healthcheck:
+      test:
+        - CMD
+        - node
+        - -e
+        - "fetch('http://127.0.0.1:8787/api/health', { signal: AbortSignal.timeout(4000) }).then(r => r.json()).then(j => process.exit(j && j.ok === true ? 0 : 1)).catch(() => process.exit(1))"
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+    # 日志轮转：单个文件最大 10MB，最多保留 3 个，避免长期运行日志撑爆 40GB 磁盘
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  # 显式命名（而不是 <项目名>_goread-data），备份/恢复命令里可以直接写 goread-data
+  goread-data:
+    name: goread-data

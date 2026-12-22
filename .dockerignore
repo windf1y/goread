@@ -1,0 +1,39 @@
+# 墨读 GoRead —— Docker 构建上下文忽略清单
+# 构建阶段只需要：package.json、package-lock.json、index.html、tsconfig*.json、
+# vite.config.ts、tsup.config.ts、src/、server/、shared/、public/。
+
+# 版本控制与本地环境配置（.env 绝不能打进镜像）
+.git
+.gitignore
+.env
+.env.*
+
+# 依赖与构建产物：在 Linux 镜像内重新安装 / 重新构建，避免把 Windows 的 node_modules 带进去
+node_modules
+dist
+coverage
+*.tsbuildinfo
+
+# 运行时数据：数据库、书籍、封面上传等绝不能进入构建上下文
+data
+dev-data
+.data
+backups
+backup
+
+# 测试与生成产物
+tests
+artifacts
+playwright-report
+test-results
+
+# 日志与系统垃圾文件
+*.log
+.DS_Store
+Thumbs.db
+
+# 部署文档、脚本、编排文件与一次性辅助脚本：镜像运行时不需要
+docs
+deploy.sh
+docker-compose.yml
+scripts

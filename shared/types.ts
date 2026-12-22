@@ -1,0 +1,190 @@
+export const BOOK_FORMATS = ['epub', 'txt', 'pdf', 'mobi', 'azw3', 'fb2', 'html', 'md'] as const;
+export type BookFormat = (typeof BOOK_FORMATS)[number];
+
+export type ReadingStatus = 'unread' | 'reading' | 'finished';
+export type ReaderTheme = 'paper' | 'sepia' | 'green' | 'night' | 'ink';
+export type ReadingMode = 'paged' | 'scroll';
+export type FontFamilyKey = 'serif' | 'sans' | 'kai';
+
+export interface Preferences {
+  readerTheme: ReaderTheme;
+  fontFamily: FontFamilyKey;
+  fontSize: number;
+  lineHeight: number;
+  paragraphSpacing: number;
+  pageWidth: number;
+  readingMode: ReadingMode;
+  letterSpacing: number;
+  keepScreenAwake: boolean;
+}
+
+export const DEFAULT_PREFERENCES: Preferences = {
+  readerTheme: 'paper',
+  fontFamily: 'serif',
+  fontSize: 19,
+  lineHeight: 1.85,
+  paragraphSpacing: 0.9,
+  pageWidth: 760,
+  readingMode: 'paged',
+  letterSpacing: 0.01,
+  keepScreenAwake: true,
+};
+
+export interface Book {
+  id: string;
+  title: string;
+  author: string;
+  description: string;
+  format: BookFormat;
+  originalName: string;
+  fileSize: number;
+  hasCover: boolean;
+  chaptersCount: number;
+  wordCount: number;
+  publisher: string;
+  language: string;
+  pubDate: string;
+  isbn: string;
+  progress: number;
+  currentChapter: number;
+  currentFraction: number;
+  pdfPage: number;
+  pdfPageCount: number;
+  status: ReadingStatus;
+  lastReadAt: string | null;
+  addedAt: string;
+  updatedAt: string;
+}
+
+export interface ChapterMeta {
+  index: number;
+  title: string;
+  wordCount: number;
+}
+
+export interface BookDetail extends Book {
+  chapters: ChapterMeta[];
+}
+
+export interface Chapter extends ChapterMeta {
+  bookId: string;
+  html: string;
+  text: string;
+  total: number;
+}
+
+export interface Bookmark {
+  id: string;
+  bookId: string;
+  chapterIndex: number;
+  fraction: number;
+  pageNumber: number;
+  title: string;
+  excerpt: string;
+  createdAt: string;
+  bookTitle?: string;
+  bookFormat?: BookFormat;
+  chapterTitle?: string;
+}
+
+export interface Note {
+  id: string;
+  bookId: string;
+  chapterIndex: number;
+  fraction: number;
+  pageNumber: number;
+  chapterTitle: string;
+  quote: string;
+  content: string;
+  createdAt: string;
+  updatedAt: string;
+  bookTitle?: string;
+  bookFormat?: BookFormat;
+}
+
+export interface Device {
+  id: string;
+  name: string;
+  lastSeenAt: string;
+  createdAt: string;
+  isCurrent?: boolean;
+}
+
+export interface DailyReading {
+  day: string;
+  seconds: number;
+}
+
+export interface LibraryStats {
+  totalBooks: number;
+  readingBooks: number;
+  finishedBooks: number;
+  totalWords: number;
+  readingSecondsTotal: number;
+  readingSecondsToday: number;
+  readingSecondsWeek: number;
+  activeDays: number;
+  daily: DailyReading[];
+  formatCounts: Partial<Record<BookFormat, number>>;
+}
+
+export interface SearchResult {
+  chapterIndex: number;
+  chapterTitle: string;
+  snippet: string;
+  occurrences: number;
+  /** Approximate position within the chapter (0..1), used to jump near the hit. */
+  fraction: number;
+}
+
+export interface SearchResponse {
+  query: string;
+  results: SearchResult[];
+  /** True when more chapters matched than this response includes. */
+  truncated: boolean;
+  limit: number;
+}
+
+export type SyncEventType =
+  | 'book.added'
+  | 'book.updated'
+  | 'book.deleted'
+  | 'progress.updated'
+  | 'bookmarks.updated'
+  | 'notes.updated'
+  | 'preferences.updated';
+
+export interface SyncEvent {
+  id: number;
+  type: SyncEventType;
+  bookId: string | null;
+  deviceId: string | null;
+  payload: Record<string, unknown>;
+  createdAt: string;
+}
+
+export interface ProgressPayload {
+  chapterIndex?: number;
+  fraction?: number;
+  pageNumber?: number;
+  pageCount?: number;
+  finished?: boolean;
+}
+
+export interface ApiErrorBody {
+  error: string;
+  message: string;
+  details?: unknown;
+  bookId?: string;
+}
+
+export const FORMAT_LABELS: Record<BookFormat, string> = {
+  epub: 'EPUB',
+  txt: 'TXT',
+  pdf: 'PDF',
+  mobi: 'MOBI',
+  azw3: 'AZW3',
+  fb2: 'FB2',
+  html: 'HTML',
+  md: 'Markdown',
+};

@@ -1,0 +1,57 @@
+{
+  "name": "goread",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "墨读 GoRead — 自托管、多格式、多端同步的个人小说阅读器",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "dev": "concurrently -k -n api,web -c yellow,cyan \"tsx watch server/index.ts\" \"vite --host 0.0.0.0\"",
+    "dev:server": "tsx watch server/index.ts",
+    "dev:web": "vite --host 0.0.0.0",
+    "build": "vite build && tsup",
+    "start": "node --max-old-space-size=384 dist/server/index.js",
+    "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.server.json",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:e2e": "playwright test",
+    "preview": "npm run build && npm run start"
+  },
+  "dependencies": {
+    "@lingo-reader/mobi-parser": "^0.4.7",
+    "adm-zip": "^0.6.1",
+    "cheerio": "^1.2.0",
+    "compression": "^1.8.1",
+    "express": "^5.3.0",
+    "iconv-lite": "^0.7.3",
+    "jschardet": "^3.1.4",
+    "lucide-react": "^1.95.0",
+    "marked": "^17.0.0",
+    "multer": "^2.0.2",
+    "pdfjs-dist": "^6.5.438",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-router-dom": "^7.13.0",
+    "sanitize-html": "^2.19.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.66.1",
+    "@types/adm-zip": "^0.5.7",
+    "@types/compression": "^1.8.1",
+    "@types/express": "^5.0.6",
+    "@types/multer": "^2.0.0",
+    "@types/node": "^24.10.0",
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@types/sanitize-html": "^2.16.0",
+    "@vitejs/plugin-react": "^6.3.1",
+    "concurrently": "^9.2.1",
+    "tsup": "^8.5.1",
+    "tsx": "^4.21.0",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.5",
+    "vitest": "^4.0.18"
+  }
+}

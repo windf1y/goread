@@ -1,0 +1,869 @@
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import {
+  DEFAULT_PREFERENCES,
+  type Book,
+  type BookDetail,
+  type BookFormat,
+  type Bookmark,
+  type Chapter,
+  type ChapterMeta,
+  type Device,
+  type LibraryStats,
+  type Note,
+  type Preferences,
+  type ProgressPayload,
+  type ReadingStatus,
+  type SearchResult,
+  type SyncEvent,
+  type SyncEventType,
+} from '../shared/types';
+
+export interface BookRow {
+  id: string;
+  title: string;
+  author: string;
+  description: string;
+  format: BookFormat;
+  original_name: string;
+  file_path: string;
+  file_size: number;
+  file_hash: string;
+  cover_path: string | null;
+  chapters_count: number;
+  word_count: number;
+  publisher: string;
+  language: string;
+  pub_date: string;
+  isbn: string;
+  progress: number;
+  current_chapter: number;
+  current_fraction: number;
+  pdf_page: number;
+  pdf_page_count: number;
+  status: ReadingStatus;
+  last_read_at: string | null;
+  added_at: string;
+  updated_at: string;
+}
+
+interface ChapterRow {
+  book_id: string;
+  idx: number;
+  title: string;
+  html: string;
+  text: string;
+  word_count: number;
+}
+
+interface BookmarkRow {
+  id: string;
+  book_id: string;
+  chapter_index: number;
+  fraction: number;
+  page_number: number;
+  title: string;
+  excerpt: string;
+  created_at: string;
+  b_title?: string;
+  b_format?: BookFormat;
+  ch_title?: string | null;
+}
+
+interface NoteRow {
+  id: string;
+  book_id: string;
+  chapter_index: number;
+  fraction: number;
+  page_number: number;
+  chapter_title: string;
+  quote: string;
+  content: string;
+  created_at: string;
+  updated_at: string;
+  b_title?: string;
+  b_format?: BookFormat;
+}
+
+export interface NewBookInput {
+  id: string;
+  title: string;
+  author: string;
+  description: string;
+  format: BookFormat;
+  originalName: string;
+  fileName: string;
+  fileSize: number;
+  fileHash: string;
+  coverPath: string | null;
+  publisher: string;
+  language: string;
+  pubDate: string;
+  isbn: string;
+  chapters: { title: string; html: string; text: string; wordCount: number }[];
+  pdfPageCount?: number;
+}
+
+export interface BookFilters {
+  query?: string;
+  format?: string;
+  status?: string;
+  sort?: string;
+}
+
+export interface BookUpdateFields {
+  title?: string;
+  author?: string;
+  description?: string;
+  status?: ReadingStatus;
+}
+
+export interface ProgressResult {
+  book: Book;
+  changed: boolean;
+}
+
+function nowIso(): string {
+  return new Date().toISOString();
+}
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
+function escapeLike(value: string): string {
+  return value.replace(/[\\%_]/g, (c) => `\\${c}`);
+}
+
+function rowToBook(row: BookRow): Book {
+  return {
+    id: row.id,
+    title: row.title,
+    author: row.author,
+    description: row.description,
+    format: row.format,
+    originalName: row.original_name,
+    fileSize: Number(row.file_size),
+    hasCover: Boolean(row.cover_path),
+    chaptersCount: Number(row.chapters_count),
+    wordCount: Number(row.word_count),
+    publisher: row.publisher,
+    language: row.language,
+    pubDate: row.pub_date,
+    isbn: row.isbn,
+    progress: Number(row.progress),
+    currentChapter: Number(row.current_chapter),
+    currentFraction: Number(row.current_fraction),
+    pdfPage: Number(row.pdf_page),
+    pdfPageCount: Number(row.pdf_page_count),
+    status: row.status,
+    lastReadAt: row.last_read_at,
+    addedAt: row.added_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function rowToChapter(row: ChapterRow, total: number): Chapter {
+  return {
+    bookId: row.book_id,
+    index: Number(row.idx),
+    title: row.title,
+    html: row.html,
+    text: row.text,
+    wordCount: Number(row.word_count),
+    total,
+  };
+}
+
+function rowToBookmark(row: BookmarkRow): Bookmark {
+  const bookmark: Bookmark = {
+    id: row.id,
+    bookId: row.book_id,
+    chapterIndex: Number(row.chapter_index),
+    fraction: Number(row.fraction),
+    pageNumber: Number(row.page_number),
+    title: row.title,
+    excerpt: row.excerpt,
+    createdAt: row.created_at,
+  };
+  if (row.b_title !== undefined) bookmark.bookTitle = row.b_title;
+  if (row.b_format !== undefined) bookmark.bookFormat = row.b_format;
+  if (row.ch_title) bookmark.chapterTitle = row.ch_title;
+  return bookmark;
+}
+
+function rowToNote(row: NoteRow): Note {
+  const note: Note = {
+    id: row.id,
+    bookId: row.book_id,
+    chapterIndex: Number(row.chapter_index),
+    fraction: Number(row.fraction),
+    pageNumber: Number(row.page_number),
+    chapterTitle: row.chapter_title,
+    quote: row.quote,
+    content: row.content,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+  if (row.b_title !== undefined) note.bookTitle = row.b_title;
+  if (row.b_format !== undefined) note.bookFormat = row.b_format;
+  return note;
+}
+
+const SCHEMA = `
+CREATE TABLE IF NOT EXISTS books (
+  id TEXT PRIMARY KEY,
+  title TEXT NOT NULL,
+  author TEXT NOT NULL DEFAULT '',
+  description TEXT NOT NULL DEFAULT '',
+  format TEXT NOT NULL,
+  original_name TEXT NOT NULL DEFAULT '',
+  file_path TEXT NOT NULL,
+  file_size INTEGER NOT NULL DEFAULT 0,
+  file_hash TEXT NOT NULL UNIQUE,
+  cover_path TEXT,
+  chapters_count INTEGER NOT NULL DEFAULT 0,
+  word_count INTEGER NOT NULL DEFAULT 0,
+  publisher TEXT NOT NULL DEFAULT '',
+  language TEXT NOT NULL DEFAULT '',
+  pub_date TEXT NOT NULL DEFAULT '',
+  isbn TEXT NOT NULL DEFAULT '',
+  progress REAL NOT NULL DEFAULT 0,
+  current_chapter INTEGER NOT NULL DEFAULT 0,
+  current_fraction REAL NOT NULL DEFAULT 0,
+  pdf_page INTEGER NOT NULL DEFAULT 1,
+  pdf_page_count INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'unread',
+  last_read_at TEXT,
+  added_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_books_last_read ON books(last_read_at);
+CREATE INDEX IF NOT EXISTS idx_books_added ON books(added_at);
+
+CREATE TABLE IF NOT EXISTS chapters (
+  book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+  idx INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  html TEXT NOT NULL,
+  text TEXT NOT NULL,
+  word_count INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (book_id, idx)
+) WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS bookmarks (
+  id TEXT PRIMARY KEY,
+  book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+  chapter_index INTEGER NOT NULL DEFAULT 0,
+  fraction REAL NOT NULL DEFAULT 0,
+  page_number INTEGER NOT NULL DEFAULT 0,
+  title TEXT NOT NULL DEFAULT '',
+  excerpt TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_bookmarks_book ON bookmarks(book_id);
+
+CREATE TABLE IF NOT EXISTS notes (
+  id TEXT PRIMARY KEY,
+  book_id TEXT NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+  chapter_index INTEGER NOT NULL DEFAULT 0,
+  fraction REAL NOT NULL DEFAULT 0,
+  page_number INTEGER NOT NULL DEFAULT 0,
+  chapter_title TEXT NOT NULL DEFAULT '',
+  quote TEXT NOT NULL DEFAULT '',
+  content TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_notes_book ON notes(book_id);
+
+CREATE TABLE IF NOT EXISTS devices (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  last_seen_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS preferences (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  value TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sync_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  type TEXT NOT NULL,
+  book_id TEXT,
+  device_id TEXT,
+  payload TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS reading_days (
+  day TEXT NOT NULL,
+  book_id TEXT NOT NULL,
+  device_id TEXT NOT NULL,
+  seconds INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (day, book_id, device_id)
+) WITHOUT ROWID;
+`;
+
+export class Store {
+  readonly dataDir: string;
+  readonly filesDir: string;
+  readonly coversDir: string;
+  readonly assetsDir: string;
+  readonly tmpDir: string;
+  readonly dbPath: string;
+  private readonly db: DatabaseSync;
+
+  constructor(dataDir: string) {
+    this.dataDir = path.resolve(dataDir);
+    this.filesDir = path.join(this.dataDir, 'files');
+    this.coversDir = path.join(this.dataDir, 'covers');
+    this.assetsDir = path.join(this.dataDir, 'assets');
+    this.tmpDir = path.join(this.dataDir, 'tmp');
+    this.dbPath = path.join(this.dataDir, 'goread.db');
+    for (const dir of [this.dataDir, this.filesDir, this.coversDir, this.assetsDir, this.tmpDir]) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    this.db = new DatabaseSync(this.dbPath);
+    this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;');
+    this.db.exec(SCHEMA);
+    // Default preferences row.
+    const existing = this.db.prepare('SELECT id FROM preferences WHERE id = 1').get();
+    if (!existing) {
+      this.db
+        .prepare('INSERT INTO preferences (id, value, updated_at) VALUES (1, ?, ?)')
+        .run(JSON.stringify(DEFAULT_PREFERENCES), nowIso());
+    }
+  }
+
+  close(): void {
+    try {
+      this.db.close();
+    } catch {
+      // already closed
+    }
+  }
+
+  private tx<T>(fn: () => T): T {
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const value = fn();
+      this.db.exec('COMMIT');
+      return value;
+    } catch (error) {
+      try {
+        this.db.exec('ROLLBACK');
+      } catch {
+        // ignore rollback failure
+      }
+      throw error;
+    }
+  }
+
+  // ---------------------------------------------------------------------------
+  // Books
+  // ---------------------------------------------------------------------------
+
+  listBooks(filters: BookFilters = {}): Book[] {
+    const clauses: string[] = [];
+    const params: (string | number)[] = [];
+    if (filters.query?.trim()) {
+      clauses.push("(title LIKE ? ESCAPE '\\' OR author LIKE ? ESCAPE '\\' OR publisher LIKE ? ESCAPE '\\')");
+      const pattern = `%${escapeLike(filters.query.trim())}%`;
+      params.push(pattern, pattern, pattern);
+    }
+    if (filters.format && ['epub', 'txt', 'pdf', 'mobi', 'azw3', 'fb2', 'html', 'md'].includes(filters.format)) {
+      clauses.push('format = ?');
+      params.push(filters.format);
+    }
+    if (filters.status && ['unread', 'reading', 'finished'].includes(filters.status)) {
+      clauses.push('status = ?');
+      params.push(filters.status);
+    }
+    const where = clauses.length ? `WHERE ${clauses.join(' AND ')}` : '';
+    let order = 'COALESCE(last_read_at, added_at) DESC, added_at DESC';
+    switch (filters.sort) {
+      case 'added':
+        order = 'added_at DESC';
+        break;
+      case 'title':
+        order = 'title COLLATE NOCASE ASC, added_at DESC';
+        break;
+      case 'author':
+        order = "CASE WHEN author = '' THEN 1 ELSE 0 END ASC, author COLLATE NOCASE ASC, title COLLATE NOCASE ASC";
+        break;
+      case 'progress':
+        order = 'progress DESC, COALESCE(last_read_at, added_at) DESC';
+        break;
+      case 'recent':
+      default:
+        order = 'COALESCE(last_read_at, added_at) DESC, added_at DESC';
+        break;
+    }
+    const rows = this.db.prepare(`SELECT * FROM books ${where} ORDER BY ${order}`).all(...params) as unknown as BookRow[];
+    return rows.map(rowToBook);
+  }
+
+  getBook(id: string): Book | null {
+    const row = this.db.prepare('SELECT * FROM books WHERE id = ?').get(id) as unknown as BookRow | undefined;
+    return row ? rowToBook(row) : null;
+  }
+
+  getBookByHash(hash: string): Book | null {
+    const row = this.db.prepare('SELECT * FROM books WHERE file_hash = ?').get(hash) as unknown as BookRow | undefined;
+    return row ? rowToBook(row) : null;
+  }
+
+  getBookDetail(id: string): BookDetail | null {
+    const book = this.getBook(id);
+    if (!book) return null;
+    return { ...book, chapters: this.getChapterMetas(id) };
+  }
+
+  getBookRowForFiles(id: string): BookRow | null {
+    return (this.db.prepare('SELECT * FROM books WHERE id = ?').get(id) as unknown as BookRow | undefined) ?? null;
+  }
+
+  insertBook(input: NewBookInput): BookDetail {
+    const now = nowIso();
+    const wordCount = input.chapters.reduce((sum, ch) => sum + ch.wordCount, 0);
+    this.tx(() => {
+      this.db
+        .prepare(
+          `INSERT INTO books (
+            id, title, author, description, format, original_name, file_path, file_size, file_hash,
+            cover_path, chapters_count, word_count, publisher, language, pub_date, isbn,
+            progress, current_chapter, current_fraction, pdf_page, pdf_page_count, status,
+            last_read_at, added_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 1, ?, 'unread', NULL, ?, ?)`,
+        )
+        .run(
+          input.id,
+          input.title,
+          input.author,
+          input.description,
+          input.format,
+          input.originalName,
+          input.fileName,
+          input.fileSize,
+          input.fileHash,
+          input.coverPath,
+          input.chapters.length,
+          wordCount,
+          input.publisher,
+          input.language,
+          input.pubDate,
+          input.isbn,
+          input.pdfPageCount ?? 0,
+          now,
+          now,
+        );
+      const insertChapter = this.db.prepare(
+        'INSERT INTO chapters (book_id, idx, title, html, text, word_count) VALUES (?, ?, ?, ?, ?, ?)',
+      );
+      input.chapters.forEach((chapter, index) => {
+        insertChapter.run(input.id, index, chapter.title, chapter.html, chapter.text, chapter.wordCount);
+      });
+    });
+    return this.getBookDetail(input.id)!;
+  }
+
+  updateBookMetadata(id: string, fields: BookUpdateFields): Book | null {
+    const existing = this.getBook(id);
+    if (!existing) return null;
+    const sets: string[] = [];
+    const params: (string | number | null)[] = [];
+    const now = nowIso();
+    if (fields.title !== undefined) {
+      sets.push('title = ?');
+      params.push(fields.title);
+    }
+    if (fields.author !== undefined) {
+      sets.push('author = ?');
+      params.push(fields.author);
+    }
+    if (fields.description !== undefined) {
+      sets.push('description = ?');
+      params.push(fields.description);
+    }
+    if (fields.status !== undefined && ['unread', 'reading', 'finished'].includes(fields.status)) {
+      sets.push('status = ?');
+      params.push(fields.status);
+      if (fields.status === 'unread') {
+        sets.push('progress = 0', 'current_chapter = 0', 'current_fraction = 0', 'pdf_page = 1', 'last_read_at = NULL');
+      } else if (fields.status === 'finished') {
+        sets.push('progress = 1');
+      } else if (existing.status === 'finished') {
+        sets.push('progress = ?');
+        params.push(Math.min(0.99, Math.max(0.001, existing.progress >= 1 ? 0.99 : existing.progress)));
+      }
+    }
+    if (!sets.length) return existing;
+    sets.push('updated_at = ?');
+    params.push(now, id);
+    this.db.prepare(`UPDATE books SET ${sets.join(', ')} WHERE id = ?`).run(...params);
+    return this.getBook(id);
+  }
+
+  updateBookCover(id: string, coverPath: string | null): Book | null {
+    const result = this.db
+      .prepare('UPDATE books SET cover_path = ?, updated_at = ? WHERE id = ?')
+      .run(coverPath, nowIso(), id);
+    if (Number(result.changes) === 0) return null;
+    return this.getBook(id);
+  }
+
+  deleteBookRow(id: string): BookRow | null {
+    const row = this.getBookRowForFiles(id);
+    if (!row) return null;
+    this.db.prepare('DELETE FROM books WHERE id = ?').run(id);
+    return row;
+  }
+
+  private getChapterMetas(bookId: string): ChapterMeta[] {
+    const rows = this.db
+      .prepare('SELECT idx, title, word_count FROM chapters WHERE book_id = ? ORDER BY idx ASC')
+      .all(bookId) as unknown as { idx: number; title: string; word_count: number }[];
+    return rows.map((r) => ({ index: Number(r.idx), title: r.title, wordCount: Number(r.word_count) }));
+  }
+
+  getChapter(bookId: string, index: number): Chapter | null {
+    const row = this.db
+      .prepare('SELECT * FROM chapters WHERE book_id = ? AND idx = ?')
+      .get(bookId, index) as unknown as ChapterRow | undefined;
+    if (!row) return null;
+    const countRow = this.db.prepare('SELECT COUNT(*) AS c FROM chapters WHERE book_id = ?').get(bookId) as unknown as { c: number };
+    return rowToChapter(row, Number(countRow.c));
+  }
+
+  searchChapters(bookId: string, query: string, limit = 200): { results: SearchResult[]; truncated: boolean; limit: number } {
+    const q = query.trim().slice(0, 100);
+    if (!q) return { results: [], truncated: false, limit };
+    const safeLimit = Math.min(500, Math.max(1, limit));
+    const rows = this.db
+      .prepare(
+        `SELECT idx, title, text FROM chapters
+         WHERE book_id = ? AND (instr(lower(text), lower(?)) > 0 OR instr(lower(title), lower(?)) > 0)
+         ORDER BY idx ASC LIMIT ?`,
+      )
+      .all(bookId, q, q, safeLimit + 1) as unknown as { idx: number; title: string; text: string }[];
+    const truncated = rows.length > safeLimit;
+    const lowerQ = q.toLowerCase();
+    const results = rows.slice(0, safeLimit).map((row) => {
+      const text = row.text.replace(/\s+/g, ' ').trim();
+      const lowerText = text.toLowerCase();
+      let at = lowerText.indexOf(lowerQ);
+      if (at < 0) at = 0;
+      const start = Math.max(0, at - 32);
+      const end = Math.min(text.length, at + q.length + 76);
+      let occurrences = 0;
+      if (lowerQ) {
+        let pos = 0;
+        while ((pos = lowerText.indexOf(lowerQ, pos)) >= 0 && occurrences < 500) {
+          occurrences++;
+          pos += lowerQ.length;
+        }
+      }
+      return {
+        chapterIndex: Number(row.idx),
+        chapterTitle: row.title,
+        snippet: `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`,
+        occurrences,
+        fraction: text.length ? Math.min(1, Math.max(0, at / text.length)) : 0,
+      };
+    });
+    return { results, truncated, limit: safeLimit };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Progress
+  // ---------------------------------------------------------------------------
+
+  saveProgress(id: string, payload: ProgressPayload): ProgressResult | null {
+    const row = this.db.prepare('SELECT * FROM books WHERE id = ?').get(id) as unknown as BookRow | undefined;
+    if (!row) return null;
+    const now = nowIso();
+    let currentChapter = Number(row.current_chapter);
+    let currentFraction = Number(row.current_fraction);
+    let pdfPage = Number(row.pdf_page);
+    let pdfPageCount = Number(row.pdf_page_count);
+    let progress: number;
+    let status: ReadingStatus;
+
+    if (row.format === 'pdf') {
+      pdfPageCount = Math.round(clamp(payload.pageCount ?? (pdfPageCount || 1), 1, 1_000_000));
+      pdfPage = Math.round(clamp(payload.pageNumber ?? pdfPage, 1, pdfPageCount));
+      progress = pdfPageCount <= 1 || pdfPage >= pdfPageCount ? 1 : pdfPage / pdfPageCount;
+      currentChapter = 0;
+      currentFraction = 0;
+      status = progress >= 0.995 ? 'finished' : progress > 0 ? 'reading' : 'unread';
+      if (status === 'finished') progress = 1;
+    } else {
+      const count = Math.max(1, Number(row.chapters_count));
+      currentChapter = Math.round(clamp(payload.chapterIndex ?? currentChapter, 0, count - 1));
+      currentFraction = clamp(Number.isFinite(payload.fraction) ? Number(payload.fraction) : currentFraction, 0, 1);
+      const atEnd = currentChapter >= count - 1 && currentFraction >= 0.995;
+      if (payload.finished === true || atEnd) progress = 1;
+      else progress = clamp((currentChapter + currentFraction) / count, 0, 0.994);
+      status = progress >= 0.995 ? 'finished' : progress > 0 ? 'reading' : 'unread';
+      if (progress === 0 && row.status === 'unread') status = 'unread';
+    }
+
+    const changed =
+      Math.abs(Number(row.progress) - progress) > 1e-9 ||
+      Number(row.current_chapter) !== currentChapter ||
+      Math.abs(Number(row.current_fraction) - currentFraction) > 1e-9 ||
+      Number(row.pdf_page) !== pdfPage ||
+      Number(row.pdf_page_count) !== pdfPageCount ||
+      row.status !== status;
+
+    this.db
+      .prepare(
+        `UPDATE books SET progress = ?, current_chapter = ?, current_fraction = ?, pdf_page = ?,
+         pdf_page_count = ?, status = ?, last_read_at = ?, updated_at = ? WHERE id = ?`,
+      )
+      .run(progress, currentChapter, currentFraction, pdfPage, pdfPageCount, status, now, now, id);
+    return { book: this.getBook(id)!, changed };
+  }
+
+  // ---------------------------------------------------------------------------
+  // Bookmarks and notes
+  // ---------------------------------------------------------------------------
+
+  listBookmarks(bookId?: string): Bookmark[] {
+    const base = `SELECT bm.*, b.title AS b_title, b.format AS b_format, ch.title AS ch_title
+      FROM bookmarks bm JOIN books b ON b.id = bm.book_id
+      LEFT JOIN chapters ch ON ch.book_id = bm.book_id AND ch.idx = bm.chapter_index`;
+    const rows = (
+      bookId
+        ? this.db.prepare(`${base} WHERE bm.book_id = ? ORDER BY bm.created_at DESC`).all(bookId)
+        : this.db.prepare(`${base} ORDER BY bm.created_at DESC LIMIT 500`).all()
+    ) as unknown as BookmarkRow[];
+    return rows.map(rowToBookmark);
+  }
+
+  getBookmark(id: string): Bookmark | null {
+    const row = this.db
+      .prepare(
+        `SELECT bm.*, b.title AS b_title, b.format AS b_format, ch.title AS ch_title
+         FROM bookmarks bm JOIN books b ON b.id = bm.book_id
+         LEFT JOIN chapters ch ON ch.book_id = bm.book_id AND ch.idx = bm.chapter_index WHERE bm.id = ?`,
+      )
+      .get(id) as unknown as BookmarkRow | undefined;
+    return row ? rowToBookmark(row) : null;
+  }
+
+  addBookmark(input: Omit<Bookmark, 'createdAt' | 'id'>): Bookmark {
+    const id = crypto.randomUUID();
+    const createdAt = nowIso();
+    this.db
+      .prepare(
+        `INSERT INTO bookmarks (id, book_id, chapter_index, fraction, page_number, title, excerpt, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(id, input.bookId, input.chapterIndex, input.fraction, input.pageNumber, input.title, input.excerpt, createdAt);
+    return this.getBookmark(id)!;
+  }
+
+  deleteBookmark(id: string): Bookmark | null {
+    const existing = this.getBookmark(id);
+    if (!existing) return null;
+    this.db.prepare('DELETE FROM bookmarks WHERE id = ?').run(id);
+    return existing;
+  }
+
+  listNotes(bookId?: string): Note[] {
+    const base = `SELECT n.*, b.title AS b_title, b.format AS b_format FROM notes n JOIN books b ON b.id = n.book_id`;
+    const rows = (
+      bookId
+        ? this.db.prepare(`${base} WHERE n.book_id = ? ORDER BY n.created_at DESC`).all(bookId)
+        : this.db.prepare(`${base} ORDER BY n.created_at DESC LIMIT 500`).all()
+    ) as unknown as NoteRow[];
+    return rows.map(rowToNote);
+  }
+
+  getNote(id: string): Note | null {
+    const row = this.db
+      .prepare(
+        `SELECT n.*, b.title AS b_title, b.format AS b_format FROM notes n JOIN books b ON b.id = n.book_id WHERE n.id = ?`,
+      )
+      .get(id) as unknown as NoteRow | undefined;
+    return row ? rowToNote(row) : null;
+  }
+
+  addNote(input: Omit<Note, 'id' | 'createdAt' | 'updatedAt'>): Note {
+    const id = crypto.randomUUID();
+    const now = nowIso();
+    this.db
+      .prepare(
+        `INSERT INTO notes (id, book_id, chapter_index, fraction, page_number, chapter_title, quote, content, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(id, input.bookId, input.chapterIndex, input.fraction, input.pageNumber, input.chapterTitle, input.quote, input.content, now, now);
+    return this.getNote(id)!;
+  }
+
+  updateNote(id: string, fields: { content?: string; quote?: string; chapterTitle?: string }): Note | null {
+    const existing = this.getNote(id);
+    if (!existing) return null;
+    const content = fields.content !== undefined ? fields.content : existing.content;
+    const quote = fields.quote !== undefined ? fields.quote : existing.quote;
+    const chapterTitle = fields.chapterTitle !== undefined ? fields.chapterTitle : existing.chapterTitle;
+    this.db
+      .prepare('UPDATE notes SET content = ?, quote = ?, chapter_title = ?, updated_at = ? WHERE id = ?')
+      .run(content, quote, chapterTitle, nowIso(), id);
+    return this.getNote(id);
+  }
+
+  deleteNote(id: string): Note | null {
+    const existing = this.getNote(id);
+    if (!existing) return null;
+    this.db.prepare('DELETE FROM notes WHERE id = ?').run(id);
+    return existing;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Preferences, devices, reading time, sync events
+  // ---------------------------------------------------------------------------
+
+  getPreferences(): Preferences {
+    const row = this.db.prepare('SELECT value FROM preferences WHERE id = 1').get() as unknown as { value: string } | undefined;
+    if (!row) return { ...DEFAULT_PREFERENCES };
+    try {
+      return { ...DEFAULT_PREFERENCES, ...(JSON.parse(row.value) as Partial<Preferences>) };
+    } catch {
+      return { ...DEFAULT_PREFERENCES };
+    }
+  }
+
+  savePreferences(prefs: Preferences): Preferences {
+    this.db
+      .prepare(
+        `INSERT INTO preferences (id, value, updated_at) VALUES (1, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+      )
+      .run(JSON.stringify(prefs), nowIso());
+    return prefs;
+  }
+
+  touchDevice(id: string, name: string): void {
+    if (!id) return;
+    const now = nowIso();
+    this.db
+      .prepare(
+        `INSERT INTO devices (id, name, created_at, last_seen_at) VALUES (?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET name = excluded.name, last_seen_at = excluded.last_seen_at`,
+      )
+      .run(id, name || '未知设备', now, now);
+  }
+
+  listDevices(currentId?: string): Device[] {
+    const rows = this.db
+      .prepare('SELECT id, name, created_at, last_seen_at FROM devices ORDER BY last_seen_at DESC')
+      .all() as unknown as { id: string; name: string; created_at: string; last_seen_at: string }[];
+    return rows.map((r) => ({
+      id: r.id,
+      name: r.name,
+      createdAt: r.created_at,
+      lastSeenAt: r.last_seen_at,
+      ...(currentId ? { isCurrent: r.id === currentId } : {}),
+    }));
+  }
+
+  deleteDevice(id: string): boolean {
+    return Number(this.db.prepare('DELETE FROM devices WHERE id = ?').run(id).changes) > 0;
+  }
+
+  addReadingTime(bookId: string, deviceId: string, day: string, seconds: number): void {
+    const safeSeconds = Math.round(clamp(seconds, 1, 600));
+    this.db
+      .prepare(
+        `INSERT INTO reading_days (day, book_id, device_id, seconds) VALUES (?, ?, ?, ?)
+         ON CONFLICT(day, book_id, device_id) DO UPDATE SET seconds = seconds + excluded.seconds`,
+      )
+      .run(day, bookId, deviceId, safeSeconds);
+  }
+
+  getStats(fromDay: string, toDay: string, today: string): LibraryStats {
+    const counts = this.db
+      .prepare(
+        `SELECT COUNT(*) AS total,
+           SUM(CASE WHEN status = 'reading' THEN 1 ELSE 0 END) AS reading,
+           SUM(CASE WHEN status = 'finished' THEN 1 ELSE 0 END) AS finished,
+           COALESCE(SUM(word_count), 0) AS words
+         FROM books`,
+      )
+      .get() as unknown as { total: number; reading: number | null; finished: number | null; words: number };
+    const totals = this.db
+      .prepare(
+        `SELECT COALESCE(SUM(seconds), 0) AS total,
+           COALESCE(SUM(CASE WHEN day = ? THEN seconds ELSE 0 END), 0) AS today,
+           COALESCE(SUM(CASE WHEN day >= ? AND day <= ? THEN seconds ELSE 0 END), 0) AS range_sum,
+           COUNT(DISTINCT CASE WHEN seconds > 0 THEN day END) AS active_days
+         FROM reading_days`,
+      )
+      .get(today, fromDay, toDay) as unknown as {
+      total: number;
+      today: number;
+      range_sum: number;
+      active_days: number;
+    };
+    const dailyRows = this.db
+      .prepare('SELECT day, SUM(seconds) AS seconds FROM reading_days WHERE day >= ? AND day <= ? GROUP BY day ORDER BY day ASC')
+      .all(fromDay, toDay) as unknown as { day: string; seconds: number }[];
+    const formatRows = this.db
+      .prepare('SELECT format, COUNT(*) AS count FROM books GROUP BY format')
+      .all() as unknown as { format: BookFormat; count: number }[];
+    const formatCounts: Partial<Record<BookFormat, number>> = {};
+    for (const row of formatRows) formatCounts[row.format] = Number(row.count);
+    return {
+      totalBooks: Number(counts.total),
+      readingBooks: Number(counts.reading ?? 0),
+      finishedBooks: Number(counts.finished ?? 0),
+      totalWords: Number(counts.words),
+      readingSecondsTotal: Number(totals.total),
+      readingSecondsToday: Number(totals.today),
+      readingSecondsWeek: Number(totals.range_sum),
+      activeDays: Number(totals.active_days),
+      daily: dailyRows.map((r) => ({ day: r.day, seconds: Number(r.seconds) })),
+      formatCounts,
+    };
+  }
+
+  recordEvent(type: SyncEventType, bookId: string | null, deviceId: string | null, payload: Record<string, unknown>): SyncEvent {
+    const createdAt = nowIso();
+    const result = this.db
+      .prepare('INSERT INTO sync_events (type, book_id, device_id, payload, created_at) VALUES (?, ?, ?, ?, ?)')
+      .run(type, bookId, deviceId, JSON.stringify(payload), createdAt);
+    const id = Number(result.lastInsertRowid);
+    return { id, type, bookId, deviceId, payload, createdAt };
+  }
+
+  listEventsAfter(afterId: number, limit = 200): SyncEvent[] {
+    const rows = this.db
+      .prepare('SELECT * FROM sync_events WHERE id > ? ORDER BY id ASC LIMIT ?')
+      .all(afterId, limit) as unknown as { id: number; type: SyncEventType; book_id: string | null; device_id: string | null; payload: string; created_at: string }[];
+    return rows.map((r) => ({
+      id: Number(r.id),
+      type: r.type,
+      bookId: r.book_id,
+      deviceId: r.device_id,
+      payload: JSON.parse(r.payload) as Record<string, unknown>,
+      createdAt: r.created_at,
+    }));
+  }
+
+  latestEventId(): number {
+    const row = this.db.prepare('SELECT COALESCE(MAX(id), 0) AS id FROM sync_events').get() as unknown as { id: number };
+    return Number(row.id);
+  }
+
+  pruneEvents(keep = 3000): void {
+    this.db.prepare('DELETE FROM sync_events WHERE id <= (SELECT MAX(id) - ? FROM sync_events)').run(keep);
+  }
+}
