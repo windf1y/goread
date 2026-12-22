@@ -60,14 +60,14 @@ jobs:
           echo "health: $health"
           grep -q '"maxUploadMb":100' <<< "$health" || fail "health JSON missing maxUploadMb=100: $health"
           curl -fsS http://127.0.0.1:8787/ -o /tmp/index.html || fail "GET / failed"
-          # The API-only fallback text also contains "GoRead", so require the
-          # real built SPA shell and verify a hashed JS bundle is downloadable.
+          # Require the real built SPA shell and verify a hashed JS bundle is
+          # downloadable. The title follows the current "灯下" branding.
           grep -q 'id="root"' /tmp/index.html || fail "root is not the built SPA shell (bytes: $(wc -c < /tmp/index.html); body: $(head -c 160 /tmp/index.html))"
           asset_path=$(grep -o '/assets/[^"]*\.js' /tmp/index.html | head -n 1 || true)
           [ -n "$asset_path" ] || fail "built index.html references no JS asset"
           asset_code=$(curl -sS -o /tmp/app.js -w '%{http_code}' "http://127.0.0.1:8787$asset_path") || fail "frontend JS request failed"
           [ "$asset_code" = "200" ] || fail "frontend JS asset $asset_path status $asset_code"
-          grep -q 'GoRead' /tmp/index.html || fail "root HTML has no GoRead marker"
+          grep -q '<title>灯下</title>' /tmp/index.html || fail "root HTML has no Dengxia SPA title marker"
           cmap_code=$(curl -sS -o /tmp/cmap -w '%{http_code}' http://127.0.0.1:8787/pdfjs/cmaps/UniGB-UCS2-H.bcmap) || fail "cmap request failed"
           [ "$cmap_code" = "200" ] || fail "PDF.js CMAP status $cmap_code, bytes $(wc -c < /tmp/cmap)"
           manifest_code=$(curl -sS -o /tmp/manifest -w '%{http_code}' http://127.0.0.1:8787/manifest.webmanifest) || fail "manifest request failed"
@@ -81,7 +81,7 @@ jobs:
           # Upload a real (tiny) TXT through the production container. This exercises
           # multipart upload, the TXT parser, SQLite writes on the /data volume and
           # chapter reads as the non-root `node` user.
-          printf '第一章 测试章节\n容器里的墨读运行正常，灯塔已经亮了。\n' > /tmp/smoke.txt
+          printf '第一章 测试章节\n容器里的灯下运行正常，灯塔已经亮了。\n' > /tmp/smoke.txt
           printf '\n第二章 第二天\n这是一次来自 GitHub Actions 的上传验证。\n' >> /tmp/smoke.txt
           response=$(curl -fsS -X POST \
             -H "X-Device-Id: ci-smoke-device-01" \
@@ -93,7 +93,7 @@ jobs:
           echo "uploaded book id: $book_id"
           curl -fsS -H "X-Device-Id: ci-smoke-device-01" -H "X-Device-Name: CI%20Smoke" \
             "http://127.0.0.1:8787/api/books/$book_id/chapters/0" -o /tmp/chapter.json || fail "chapter request failed"
-          grep -q '容器里的墨读运行正常' /tmp/chapter.json || fail "chapter JSON does not contain the uploaded text"
+          grep -q '容器里的灯下运行正常' /tmp/chapter.json || fail "chapter JSON does not contain the uploaded text"
           echo "Uploaded TXT, parsed it in the container, persisted it, and read chapter 0 successfully."
 
       # Only publish main after the smoke tests above have passed.
