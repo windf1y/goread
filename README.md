@@ -6,6 +6,8 @@
 
 仓库地址：<https://github.com/windf1y/goread>
 
+[![Docker build & smoke test](https://github.com/windf1y/goread/actions/workflows/docker.yml/badge.svg)](https://github.com/windf1y/goread/actions/workflows/docker.yml)
+
 ![墨读书架](docs/screenshots/library.jpg)
 
 ## 功能一览
@@ -65,6 +67,8 @@ docker compose up -d --build
 ```
 
 如果当前用户没有 Docker 权限，在命令前加 `sudo`（即 `sudo docker compose up -d --build`）。首次构建需要下载基础镜像并运行 `npm ci` + 构建，耗时数分钟；在 2GB 小内存机器上请先看下面的低内存说明 / 先加 swap。
+
+> 这个「克隆后不创建 `.env` 直接 Docker Compose 启动」的路径已由 GitHub Actions 在干净的 Ubuntu Linux runner 上实际验证通过：构建镜像、容器健康检查、SPA 与 PDF.js 静态资源、TXT 上传解析、SQLite 写入与章节读取均通过。
 
 ### 方式 B：一键脚本（自动安装 Docker，完全从零）
 
@@ -210,11 +214,12 @@ npm run test:e2e    # Playwright：12 个桌面与手机视口 E2E 测试（自�
 
 ### 验证范围说明
 
-本仓库当前开发环境为 Windows + Node 24 + Chrome，**没有 Docker 引擎，也没有真机 EMUI 或实际 Linux 服务器**：
+本仓库当前开发环境为 Windows + Node 24 + Chrome；Docker 镜像在 GitHub Actions 的 Ubuntu Linux runner 上验证，**没有真机 EMUI，也没有实际登录你的 2 核 2GB 服务器**：
 
-- Dockerfile / docker-compose.yml 已通过 YAML 解析与结构校验，`deploy.sh` 已通过 `bash -n`、52 项模拟行为测试和安装流程模拟测试；但**镜像实际构建与 `docker compose up` 需要在目标 Linux 机器上首次验证**。
-- 手机端已用 Playwright 的 390×844 触控 / 移动视口仿真验证，并有针对旧版 Chromium 的像素回退（自绘封面、`vh` 等）；**真实华为 EMUI 自带浏览器上的 PWA 安装与 Wake Lock 行为建议在真机确认**。
-- 2 核 2GB 云主机上的首次构建耗时与运行稳定性未实地测量，低内存策略基于本机解析基准测试与代码分析，部署文档给出了 swap 与保守参数。
+- **已验证（GitHub Actions，Linux）**：不创建 `.env`，直接 `docker compose up -d --build` 成功；容器通过 Compose healthcheck 变为 `healthy`；真实 SPA 壳与哈希 JS 资源、PDF.js CMAP/WASM、manifest 均返回 200；通过生产容器上传 TXT，解析并以非 root `node` 用户写入 `/data` 命名卷，再读取章节成功。见 [Docker build & smoke test](https://github.com/windf1y/goread/actions/workflows/docker.yml)。
+- **本地已验证**：`deploy.sh` 通过 `bash -n`、52 项模拟行为测试和安装流程模拟测试；Dockerfile/Compose 通过 YAML 结构校验；本机 `npm start` 默认解析生产静态目录已通过 E2E 回归。
+- **仍需在目标机器确认**：目标 2 核 2GB 主机上的首次构建耗时、可用内存是否足够（建议先加 swap）；真实华为 EMUI 自带浏览器上的 PWA 安装与 Wake Lock 行为；`deploy.sh` 自动安装 Docker 的真实 Linux 发行版路径（脚本本身用 mock 覆盖，若服务器已有 Docker 则不需要该分支）。
+- 低内存策略基于本机解析基准测试与代码分析，部署文档给出了 swap 与保守参数。
 
 ## 使用与安全提醒
 
