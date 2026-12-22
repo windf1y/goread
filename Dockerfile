@@ -33,6 +33,11 @@ FROM node:24-bookworm-slim AS runtime
 
 WORKDIR /app
 
+# OCI labels: link the GHCR package to this repository and record its source.
+LABEL org.opencontainers.image.source="https://github.com/windf1y/goread" \
+      org.opencontainers.image.title="GoRead" \
+      org.opencontainers.image.description="自托管、多格式、多端同步的私人小说阅读器"
+
 ENV NODE_ENV=production \
     PORT=8787 \
     HOST=0.0.0.0 \

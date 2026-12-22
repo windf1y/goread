@@ -1,4 +1,4 @@
-name: Docker build & smoke test
+name: Docker build, smoke test & publish
 
 on:
   push:
@@ -11,10 +11,15 @@ on:
 
 permissions:
   contents: read
+  packages: write
+
+env:
+  REGISTRY: ghcr.io
+  IMAGE_NAME: ${{ github.repository }}
 
 jobs:
   docker-smoke:
-    name: Build image and smoke-test container
+    name: Build image, smoke-test container and publish
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -90,6 +95,32 @@ jobs:
             "http://127.0.0.1:8787/api/books/$book_id/chapters/0" -o /tmp/chapter.json || fail "chapter request failed"
           grep -q '容器里的墨读运行正常' /tmp/chapter.json || fail "chapter JSON does not contain the uploaded text"
           echo "Uploaded TXT, parsed it in the container, persisted it, and read chapter 0 successfully."
+
+      # Only publish main after the smoke tests above have passed.
+      - name: Log in to GitHub Container Registry
+        if: github.ref == 'refs/heads/main'
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Publish image to GitHub Container Registry
+        if: github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          image="${REGISTRY}/${IMAGE_NAME,,}"
+          sha_tag="sha-${GITHUB_SHA::7}"
+          docker tag goread:local "${image}:${sha_tag}"
+          docker tag goread:local "${image}:latest"
+          docker push "${image}:${sha_tag}"
+          docker push "${image}:latest"
+          {
+            echo "### Published image"
+            echo ""
+            echo "- \`${image}:${sha_tag}\`"
+            echo "- \`${image}:latest\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Show container logs
         if: failure()

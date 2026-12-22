@@ -70,6 +70,23 @@ docker compose up -d --build
 
 > 这个「克隆后不创建 `.env` 直接 Docker Compose 启动」的路径已由 GitHub Actions 在干净的 Ubuntu Linux runner 上实际验证通过：构建镜像、容器健康检查、SPA 与 PDF.js 静态资源、TXT 上传解析、SQLite 写入与章节读取均通过。
 
+### 方式 A+：直接拉取 GitHub 预构建镜像（GHCR）
+
+每次推送到 `main`，GitHub Actions 会在 runner 上构建镜像并跑完上面的冒烟测试，通过后发布到 GitHub Container Registry：
+
+- `ghcr.io/windf1y/goread:latest`
+- `ghcr.io/windf1y/goread:sha-<7 位提交号>`（固定版本，方便回滚）
+
+这样服务器不需要安装 Node.js，也不需要在现场执行 `npm ci` 或前端构建。将 Compose 服务中的 `image` 指向 `ghcr.io/windf1y/goread:latest`（或某个 `sha-` 标签）后运行：
+
+```bash
+docker compose pull goread
+docker compose up -d --no-build
+curl -s http://127.0.0.1:8787/api/health
+```
+
+升级只需等待新的 `main` 构建成功，再执行 `docker compose pull goread && docker compose up -d --no-build`；`goread-data` 数据卷不受影响。如果 GHCR 包是私有的，先在服务器上执行 `docker login ghcr.io`（PAT 需要 `read:packages` 权限）。内存紧张的服务器优先使用这种方式，不要在服务器上运行完整的 `docker compose up -d --build`。
+
 ### 方式 B：一键脚本（自动安装 Docker，完全从零）
 
 适合一台干净的 Linux 服务器（Ubuntu / Debian / 常见云主机），脚本会自动检查并安装 Docker、生成 `.env`、构建并启动容器，然后等待健康检查通过并打印访问地址。
