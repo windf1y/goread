@@ -15,6 +15,7 @@ import {
 } from '../shared/types';
 import { Store, type BookRow, type BookUpdateFields } from './db';
 import { assetMimeForFile } from './parser/assets';
+import { EPUB_CONTENT_REVISION } from './parser/epub';
 import { parseBookFile, ParserError, validateFormatForFile } from './parser/index';
 import {
   cleanBlock,
@@ -24,6 +25,7 @@ import {
   parsePositiveInt,
 } from './parser/utils';
 import { SyncHub } from './sync';
+import { repairLegacyEpubChapters } from './repair';
 
 export interface AppOptions {
   dataDir: string;
@@ -37,6 +39,8 @@ export interface AppContext {
   store: Store;
   sync: SyncHub;
   options: Required<Omit<AppOptions, 'clientDir'>> & { clientDir: string | null };
+  /** Resolves after one-time migrations (including legacy EPUB reparsing). */
+  ready: Promise<void>;
   close(): Promise<void>;
 }
 
@@ -144,10 +148,20 @@ export function createApp(options: AppOptions): AppContext {
   const store = new Store(resolved.dataDir);
   const sync = new SyncHub(store);
   const app = express();
+  const ready = repairLegacyEpubChapters(store, resolved.quiet ? undefined : console)
+    .then(() => undefined)
+    .catch((error: unknown) => {
+      if (!resolved.quiet) console.error('[repair] EPUB chapter upgrade failed:', error);
+    });
   app.disable('x-powered-by');
   app.set('etag', 'strong');
   app.use(compression({ threshold: 1024 }));
   app.use(express.json({ limit: '1mb' }));
+  // Until chapter repair has finished, old rows are still in SQLite. Hold
+  // requests briefly rather than serving half-upgraded chapter markup.
+  app.use((_req, _res, next) => {
+    void ready.then(next);
+  });
 
   // Security and request context -------------------------------------------------
   app.use((req, res, next) => {
@@ -324,6 +338,7 @@ export function createApp(options: AppOptions): AppContext {
         isbn: parsed.isbn,
         chapters: parsed.chapters,
         pdfPageCount: parsed.pdfPageCount ?? 0,
+        parserVersion: fmt.format === 'epub' ? EPUB_CONTENT_REVISION : 0,
       });
       // Publish the lightweight summary; chapter bodies and TOC metadata are fetched on demand.
       sync.publish('book.added', bookId, deviceId(req), { book: store.getBook(bookId) ?? detail });
@@ -476,7 +491,9 @@ export function createApp(options: AppOptions): AppContext {
       errorResponse(res, 404, 'CHAPTER_NOT_FOUND', '章节不存在。');
       return;
     }
-    res.setHeader('Cache-Control', 'private, max-age=3600');
+    // Revalidate so chapter markup repaired on the server replaces a copy
+    // cached before an upgrade; unchanged chapters still answer 304 via ETag.
+    res.setHeader('Cache-Control', 'private, no-cache');
     res.json({ chapter });
   });
 
@@ -789,7 +806,9 @@ export function createApp(options: AppOptions): AppContext {
     store,
     sync,
     options: resolved,
+    ready,
     close: async () => {
+      await ready;
       sync.close();
       store.close();
     },

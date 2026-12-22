@@ -32,6 +32,13 @@ const MAX_ENTRIES = 4000;
 const MAX_UNCOMPRESSED = 40 * 1024 * 1024;
 const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
 
+/**
+ * Bump whenever stored EPUB chapter HTML changes shape. The server reparses
+ * older books from their original files on startup so fixes reach books that
+ * were uploaded before the parser update.
+ */
+export const EPUB_CONTENT_REVISION = 2;
+
 function localName(node: AnyNode): string {
   const name = (node as unknown as { name?: string }).name ?? '';
   return name.split(':').pop()?.toLowerCase() ?? '';

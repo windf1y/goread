@@ -22,6 +22,9 @@ const context = createApp({
   maxUploadMb: process.env.MAX_UPLOAD_MB ? Number(process.env.MAX_UPLOAD_MB) : 100,
 });
 
+// Let one-time chapter migrations finish before announcing the port as ready.
+await context.ready;
+
 const server = context.app.listen(port, host, () => {
   console.log(`\n  灯下 已启动`);
   console.log(`  ➜ 本机访问:   http://localhost:${port}`);

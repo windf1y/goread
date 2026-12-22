@@ -774,6 +774,58 @@ test.describe('灯下 GoRead · desktop browser', () => {
     await page.screenshot({ path: 'artifacts/e2e/27-epub-footnote-target.png' });
   });
 
+  test('已入库的旧版 EPUB：即使章节仍是没有行内标记的旧 HTML，也不会把“注”显示成大图', async ({ page, request }) => {
+    const book = await uploadViaApi(request, footnoteEpubFixture);
+    // Simulate a chapter stored by the previous release (or an old cached
+    // response): the server sends raw HTML without any goread-* decoration.
+    await page.route(`**/api/books/${book.id}/chapters/0`, async (route) => {
+      const response = await route.fetch();
+      const payload = (await response.json()) as { chapter: { html: string } };
+      const legacyHtml = payload.chapter.html
+        .replace(/\sclass="[^"]*"/g, '')
+        .replace(/\sdata-goread-[a-z-]+="[^"]*"/g, '');
+      expect(legacyHtml).not.toContain('goread');
+      await route.fulfill({
+        response,
+        json: { ...payload, chapter: { ...payload.chapter, html: legacyHtml } },
+      });
+    });
+
+    await page.goto(`/read/${book.id}`);
+    await expect(page.locator('.chapter-heading-title')).toHaveText('第一章 行间注释');
+    const marker = page.locator('.chapter-body p').first().locator('img.goread-inline-img');
+    await expect(marker).toBeVisible();
+    await expect
+      .poll(() => marker.evaluate((el) => (el as HTMLImageElement).complete && (el as HTMLImageElement).naturalWidth > 0))
+      .toBe(true);
+
+    const geometry = await marker.evaluate((el) => {
+      const img = el as HTMLImageElement;
+      const paragraph = img.closest('p')!;
+      const rect = img.getBoundingClientRect();
+      const pRect = paragraph.getBoundingClientRect();
+      const range = document.createRange();
+      range.selectNodeContents(paragraph);
+      const lines = Array.from(range.getClientRects()).filter((line) => line.width > 30);
+      return {
+        display: getComputedStyle(img).display,
+        fontSize: parseFloat(getComputedStyle(paragraph).fontSize),
+        width: rect.width,
+        height: rect.height,
+        centerY: rect.top + rect.height / 2,
+        firstLineCenterY: lines[0].top + lines[0].height / 2,
+        paragraphHeight: pRect.height,
+      };
+    });
+    expect(geometry.display).toBe('inline-block');
+    expect(geometry.height).toBeGreaterThan(geometry.fontSize * 0.9);
+    expect(geometry.height).toBeLessThan(geometry.fontSize * 1.35);
+    expect(geometry.width).toBeLessThan(geometry.fontSize * 2);
+    expect(Math.abs(geometry.centerY - geometry.firstLineCenterY)).toBeLessThan(geometry.fontSize * 0.6);
+    expect(geometry.paragraphHeight).toBeLessThan(geometry.fontSize * 4.5);
+    await page.screenshot({ path: 'artifacts/e2e/28-legacy-epub-footnote.png' });
+  });
+
   test('本地优先：进度即时落盘并离线恢复，图片与封面二次打开不再请求网络', async ({ page, request }) => {
     const book = await uploadViaApi(request, fixtureByFormat('txt'));
     const progressPattern = `**/api/books/${book.id}/progress`;

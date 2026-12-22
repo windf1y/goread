@@ -2,11 +2,12 @@ import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import type { AddressInfo } from 'node:net';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { createApp, type AppContext } from '../server/app';
 import type { SyncEvent } from '../shared/types';
-import { fixtureByFormat, fixtureFiles, makeEpub, type FixtureFile } from './fixtures';
+import { fixtureByFormat, fixtureFiles, footnoteEpubFixture, makeEpub, type FixtureFile } from './fixtures';
 
 const DEVICE_A = 'device-aaaaaaaa-1111';
 const DEVICE_B = 'device-bbbbbbbb-2222';
@@ -439,6 +440,125 @@ describe('Library API, formats and file handling', () => {
     const remaining = (await client.request('/api/books')).body.books as any[];
     expect(remaining.some((b) => b.id === html.id)).toBe(false);
     expect(remaining.length).toBe(fixtureFiles.length - 1);
+  });
+});
+
+describe('Stored EPUB upgrades', () => {
+  it('reparses old chapter markup on startup without touching progress, bookmarks or notes', async () => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'goread-repair-'));
+    let ctx: AppContext | null = null;
+    let server: http.Server | null = null;
+
+    const start = async () => {
+      ctx = createApp({ dataDir, quiet: true, maxUploadMb: 30 });
+      await ctx.ready;
+      const listener = await new Promise<http.Server>((resolve) => {
+        const next = ctx!.app.listen(0, '127.0.0.1', () => resolve(next));
+      });
+      server = listener;
+      return `http://127.0.0.1:${(listener.address() as AddressInfo).port}`;
+    };
+    const stop = async () => {
+      if (!server) return;
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server!.close(() => resolve()));
+      server = null;
+      await ctx?.close();
+      ctx = null;
+    };
+
+    try {
+      let base = await start();
+      const form = new FormData();
+      form.append(
+        'file',
+        new Blob([new Uint8Array(footnoteEpubFixture.buffer)], { type: footnoteEpubFixture.mime }),
+        footnoteEpubFixture.name,
+      );
+      const uploadRes = await fetch(`${base}/api/books`, {
+        method: 'POST',
+        headers: deviceHeaders(DEVICE_B),
+        body: form,
+      });
+      expect(uploadRes.status).toBe(201);
+      const bookId = ((await uploadRes.json()) as { book: { id: string } }).book.id;
+
+      const beforeRes = await fetch(`${base}/api/books/${bookId}/chapters/0`);
+      const before = ((await beforeRes.json()) as { chapter: { html: string } }).chapter;
+      expect(before.html).toContain('goread-inline-img');
+      // A freshly parsed book should not be selected for another upgrade.
+      expect(ctx!.store.listBooksForEpubUpgrade(2)).toHaveLength(0);
+
+      const progressRes = await fetch(`${base}/api/books/${bookId}/progress`, {
+        method: 'POST',
+        headers: { ...deviceHeaders(DEVICE_A), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chapterIndex: 0, fraction: 0.42 }),
+      });
+      expect(progressRes.status).toBe(200);
+      const savedProgress = ((await progressRes.json()) as { book: { progress: number } }).book.progress;
+      expect(savedProgress).toBeGreaterThan(0.2);
+      expect(savedProgress).toBeLessThan(0.4);
+      const bookmarkRes = await fetch(`${base}/api/books/${bookId}/bookmarks`, {
+        method: 'POST',
+        headers: { ...deviceHeaders(DEVICE_A), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chapterIndex: 0, fraction: 0.2, pageNumber: 1, title: '保留的书签', excerpt: '正文' }),
+      });
+      expect(bookmarkRes.status).toBe(201);
+      const noteRes = await fetch(`${base}/api/books/${bookId}/notes`, {
+        method: 'POST',
+        headers: { ...deviceHeaders(DEVICE_A), 'Content-Type': 'application/json' },
+        body: JSON.stringify({ chapterIndex: 0, fraction: 0.3, pageNumber: 1, chapterTitle: '第一章 行间注释', quote: '正文', content: '保留的笔记' }),
+      });
+      expect(noteRes.status).toBe(201);
+
+      // Recreate what an older release stored: no inline/block classes and no
+      // cross-document link metadata. Progress and annotations remain intact.
+      const legacyHtml = before.html
+        .replace(/\sclass="[^"]*"/g, '')
+        .replace(/\sdata-goread-[a-z-]+="[^"]*"/g, '');
+      expect(legacyHtml).not.toContain('goread');
+      const db = new DatabaseSync(path.join(dataDir, 'goread.db'));
+      db.prepare('UPDATE chapters SET html = ? WHERE book_id = ? AND idx = 0').run(legacyHtml, bookId);
+      db.prepare('UPDATE books SET parser_version = 0 WHERE id = ?').run(bookId);
+      db.close();
+
+      await stop();
+      base = await start();
+      expect(ctx!.store.listBooksForEpubUpgrade(2)).toHaveLength(0);
+
+      const afterRes = await fetch(`${base}/api/books/${bookId}/chapters/0`);
+      expect(afterRes.status).toBe(200);
+      expect(afterRes.headers.get('cache-control')).toContain('no-cache');
+      const after = ((await afterRes.json()) as { chapter: { html: string } }).chapter;
+      expect(after.html).toContain('goread-inline-img');
+      expect(after.html).toContain('goread-noteref');
+      expect(after.html).toContain('data-goread-chapter="2"');
+      expect(after.html).toContain('data-goread-anchor="fn1"');
+
+      const imagePath = /src="(\/api\/assets\/[^"]+)"/.exec(after.html)?.[1];
+      expect(imagePath).toBeTruthy();
+      const imageRes = await fetch(`${base}${imagePath}`);
+      expect(imageRes.status).toBe(200);
+      expect(imageRes.headers.get('content-type')).toBe('image/png');
+
+      const detail = (await (await fetch(`${base}/api/books/${bookId}`)).json()) as {
+        book: { progress: number; currentChapter: number; currentFraction: number };
+      };
+      expect(detail.book.currentChapter).toBe(0);
+      expect(detail.book.currentFraction).toBeCloseTo(0.42, 4);
+      expect(detail.book.progress).toBeCloseTo(savedProgress, 8);
+      const bookmarks = (await (await fetch(`${base}/api/books/${bookId}/bookmarks`)).json()) as {
+        bookmarks: { title: string }[];
+      };
+      expect(bookmarks.bookmarks.map((item) => item.title)).toEqual(['保留的书签']);
+      const notes = (await (await fetch(`${base}/api/books/${bookId}/notes`)).json()) as {
+        notes: { content: string }[];
+      };
+      expect(notes.notes.map((item) => item.content)).toEqual(['保留的笔记']);
+    } finally {
+      await stop();
+      fs.rmSync(dataDir, { recursive: true, force: true });
+    }
   });
 });
 

@@ -203,7 +203,10 @@ export const api = {
     return apiRequest<{ book: Book }>(`/api/books/${id}/cover`, { method: 'PUT', body: form });
   },
   getChapter: (id: string, index: number) =>
-    apiRequest<{ chapter: Chapter }>(`/api/books/${id}/chapters/${index}`),
+    // Ask the HTTP cache to revalidate every time. After a parser upgrade the
+    // response ETag changes and a previously cached old chapter is replaced
+    // immediately; unchanged chapters still come back as cheap 304 responses.
+    apiRequest<{ chapter: Chapter }>(`/api/books/${id}/chapters/${index}`, { cache: 'no-cache' }),
   search: (id: string, query: string) =>
     apiRequest<SearchResponse>(
       `/api/books/${id}/search?q=${encodeURIComponent(query)}`,

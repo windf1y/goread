@@ -47,6 +47,7 @@ export interface BookRow {
   last_read_at: string | null;
   added_at: string;
   updated_at: string;
+  parser_version: number;
 }
 
 interface ChapterRow {
@@ -104,6 +105,7 @@ export interface NewBookInput {
   isbn: string;
   chapters: { title: string; html: string; text: string; wordCount: number }[];
   pdfPageCount?: number;
+  parserVersion?: number;
 }
 
 export interface BookFilters {
@@ -271,7 +273,8 @@ CREATE TABLE IF NOT EXISTS books (
   status TEXT NOT NULL DEFAULT 'unread',
   last_read_at TEXT,
   added_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
+  updated_at TEXT NOT NULL,
+  parser_version INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_books_last_read ON books(last_read_at);
 CREATE INDEX IF NOT EXISTS idx_books_added ON books(added_at);
@@ -365,6 +368,10 @@ export class Store {
     this.db = new DatabaseSync(this.dbPath);
     this.db.exec('PRAGMA journal_mode = WAL; PRAGMA foreign_keys = ON; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000;');
     this.db.exec(SCHEMA);
+    const bookColumns = this.db.prepare('PRAGMA table_info(books)').all() as unknown as { name: string }[];
+    if (!bookColumns.some((column) => column.name === 'parser_version')) {
+      this.db.exec('ALTER TABLE books ADD COLUMN parser_version INTEGER NOT NULL DEFAULT 0');
+    }
     // Default preferences row.
     const existing = this.db.prepare('SELECT id FROM preferences WHERE id = 1').get();
     if (!existing) {
@@ -508,8 +515,8 @@ export class Store {
             id, title, author, description, format, original_name, file_path, file_size, file_hash,
             cover_path, chapters_count, word_count, publisher, language, pub_date, isbn,
             progress, current_chapter, current_fraction, pdf_page, pdf_page_count, status,
-            last_read_at, added_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 1, ?, 'unread', NULL, ?, ?)`,
+            last_read_at, added_at, updated_at, parser_version
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 1, ?, 'unread', NULL, ?, ?, ?)`,
         )
         .run(
           input.id,
@@ -531,6 +538,7 @@ export class Store {
           input.pdfPageCount ?? 0,
           now,
           now,
+          input.parserVersion ?? 0,
         );
       const insertChapter = this.db.prepare(
         'INSERT INTO chapters (book_id, idx, title, html, text, word_count) VALUES (?, ?, ?, ?, ?, ?)',
@@ -540,6 +548,37 @@ export class Store {
       });
     });
     return this.getBookDetail(input.id)!;
+  }
+
+  /** EPUB rows whose stored chapter markup predates the current parser. */
+  listBooksForEpubUpgrade(revision: number): BookRow[] {
+    return this.db
+      .prepare("SELECT * FROM books WHERE format = 'epub' AND parser_version < ? ORDER BY added_at ASC")
+      .all(revision) as unknown as BookRow[];
+  }
+
+  /**
+   * Replace only the rendered chapter bodies after an EPUB parser upgrade.
+   * Reading progress, notes and bookmarks reference chapter indexes that this
+   * presentation-only upgrade does not change, so they stay attached.
+   */
+  replaceBookChapters(bookId: string, chapters: NewBookInput['chapters'], parserVersion: number): boolean {
+    const existing = this.getBookRowForFiles(bookId);
+    if (!existing) return false;
+    const wordCount = chapters.reduce((sum, chapter) => sum + chapter.wordCount, 0);
+    this.tx(() => {
+      this.db.prepare('DELETE FROM chapters WHERE book_id = ?').run(bookId);
+      const insertChapter = this.db.prepare(
+        'INSERT INTO chapters (book_id, idx, title, html, text, word_count) VALUES (?, ?, ?, ?, ?, ?)',
+      );
+      chapters.forEach((chapter, index) => {
+        insertChapter.run(bookId, index, chapter.title, chapter.html, chapter.text, chapter.wordCount);
+      });
+      this.db
+        .prepare('UPDATE books SET chapters_count = ?, word_count = ?, parser_version = ? WHERE id = ?')
+        .run(chapters.length, wordCount, parserVersion, bookId);
+    });
+    return true;
   }
 
   updateBookMetadata(id: string, fields: BookUpdateFields): Book | null {

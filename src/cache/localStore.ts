@@ -1,5 +1,6 @@
 /** Tiny, failure-tolerant helpers around localStorage. */
 import { isCacheableImageUrl, resolveCachedImage } from './mediaCache';
+import { restoreChapterMarkup } from '../reader/chapterMarkup';
 
 export function readLocalJson<T>(key: string, fallback: T, validate?: (value: unknown) => value is T): T {
   try {
@@ -29,12 +30,18 @@ export function removeLocalItem(key: string): void {
   }
 }
 
-/** Rewrite chapter HTML so cached illustrations are painted from blob URLs. */
+/**
+ * Prepare chapter HTML for mounting: restore inline footnote styling for
+ * chapters stored by older releases, then paint cached illustrations from
+ * blob URLs where possible.
+ */
 export async function hydrateChapterImages(html: string): Promise<string> {
-  if (!html.includes('<img') || typeof document === 'undefined') return html;
+  if (typeof document === 'undefined') return html;
   const template = document.createElement('template');
   template.innerHTML = html;
+  restoreChapterMarkup(template.content);
   const images = Array.from(template.content.querySelectorAll('img'));
+  if (!images.length) return template.innerHTML;
   await Promise.all(
     images.map(async (image) => {
       const src = image.getAttribute('src') ?? '';
