@@ -19,7 +19,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Show Docker versions
         run: |
@@ -31,7 +31,7 @@ jobs:
       - name: Build and start with Docker Compose
         run: docker compose up -d --build
 
-      - name: Wait for healthcheck and smoke-test API, upload and static assets
+      - name: Wait for container healthcheck
         run: |
           set -euo pipefail
           status=starting
@@ -41,14 +41,24 @@ jobs:
             if [ "$status" = "healthy" ]; then break; fi
             sleep 2
           done
-          test "$status" = "healthy"
+          if [ "$status" != "healthy" ]; then
+            docker compose ps -a || true
+            docker inspect --format 'state={{.State.Status}} oom={{.State.OOMKilled}} exit={{.State.ExitCode}}' goread || true
+            exit 1
+          fi
 
+      - name: Check health endpoint and static assets
+        run: |
+          set -euo pipefail
           curl -fsS http://127.0.0.1:8787/api/health | tee /tmp/health.json
           grep -q '"maxUploadMb":100' /tmp/health.json
           curl -fsS http://127.0.0.1:8787/ | grep -q 'GoRead'
           test "$(curl -fsS -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/pdfjs/cmaps/UniGB-UCS2-H.bcmap)" = "200"
           test "$(curl -fsS -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/manifest.webmanifest)" = "200"
 
+      - name: Upload TXT and read chapter through API
+        run: |
+          set -euo pipefail
           # Upload a real (tiny) TXT through the production container. This exercises
           # multipart upload, the TXT parser, SQLite writes on the /data volume and
           # chapter reads as the non-root `node` user.
@@ -66,8 +76,10 @@ jobs:
             "http://127.0.0.1:8787/api/books/$book_id/chapters/0" | grep -q '容器里的墨读运行正常'
 
       - name: Show container logs
-        if: always()
-        run: docker compose logs --tail=120 || true
+        if: failure()
+        run: |
+          docker compose ps -a || true
+          docker compose logs --tail=120 | while IFS= read -r line; do echo "::error::$line"; done || true
 
       - name: Stop container
         if: always()
