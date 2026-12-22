@@ -50,15 +50,22 @@ jobs:
       - name: Check health endpoint and static assets
         run: |
           set -euo pipefail
-          curl -fsS http://127.0.0.1:8787/api/health | tee /tmp/health.json
-          grep -q '"maxUploadMb":100' /tmp/health.json
-          curl -fsS http://127.0.0.1:8787/ | grep -q 'GoRead'
-          test "$(curl -fsS -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/pdfjs/cmaps/UniGB-UCS2-H.bcmap)" = "200"
-          test "$(curl -fsS -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/manifest.webmanifest)" = "200"
+          fail() { echo "::error::$1"; exit 1; }
+          health=$(curl -fsS http://127.0.0.1:8787/api/health) || fail "GET /api/health failed"
+          echo "health: $health"
+          grep -q '"maxUploadMb":100' <<< "$health" || fail "health JSON missing maxUploadMb=100: $health"
+          curl -fsS http://127.0.0.1:8787/ -o /tmp/index.html || fail "GET / failed"
+          grep -q 'GoRead' /tmp/index.html || fail "root HTML has no GoRead marker (bytes: $(wc -c < /tmp/index.html))"
+          cmap_code=$(curl -sS -o /tmp/cmap -w '%{http_code}' http://127.0.0.1:8787/pdfjs/cmaps/UniGB-UCS2-H.bcmap) || fail "cmap request failed"
+          [ "$cmap_code" = "200" ] || fail "PDF.js CMAP status $cmap_code, bytes $(wc -c < /tmp/cmap)"
+          manifest_code=$(curl -sS -o /tmp/manifest -w '%{http_code}' http://127.0.0.1:8787/manifest.webmanifest) || fail "manifest request failed"
+          [ "$manifest_code" = "200" ] || fail "manifest status $manifest_code"
+          echo "Root HTML, PDF.js CMAP and manifest are all served correctly."
 
       - name: Upload TXT and read chapter through API
         run: |
           set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
           # Upload a real (tiny) TXT through the production container. This exercises
           # multipart upload, the TXT parser, SQLite writes on the /data volume and
           # chapter reads as the non-root `node` user.
@@ -68,12 +75,14 @@ jobs:
             -H "X-Device-Id: ci-smoke-device-01" \
             -H "X-Device-Name: CI%20Smoke" \
             -F "file=@/tmp/smoke.txt;filename=smoke.txt;type=text/plain" \
-            http://127.0.0.1:8787/api/books)
-          echo "$response" | head -c 500
-          echo
-          book_id=$(printf '%s' "$response" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);if(!j.book||!j.book.id)process.exit(1);console.log(j.book.id)})")
+            http://127.0.0.1:8787/api/books) || fail "upload API call failed"
+          echo "upload response: ${response:0:400}"
+          book_id=$(printf '%s' "$response" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);if(!j.book||!j.book.id)process.exit(1);console.log(j.book.id)})") || fail "upload response did not include a book id"
+          echo "uploaded book id: $book_id"
           curl -fsS -H "X-Device-Id: ci-smoke-device-01" -H "X-Device-Name: CI%20Smoke" \
-            "http://127.0.0.1:8787/api/books/$book_id/chapters/0" | grep -q '容器里的墨读运行正常'
+            "http://127.0.0.1:8787/api/books/$book_id/chapters/0" -o /tmp/chapter.json || fail "chapter request failed"
+          grep -q '容器里的墨读运行正常' /tmp/chapter.json || fail "chapter JSON does not contain the uploaded text"
+          echo "Uploaded TXT, parsed it in the container, persisted it, and read chapter 0 successfully."
 
       - name: Show container logs
         if: failure()
