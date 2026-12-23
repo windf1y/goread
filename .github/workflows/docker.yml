@@ -16,6 +16,9 @@ permissions:
 env:
   REGISTRY: ghcr.io
   IMAGE_NAME: ${{ github.repository }}
+  # The smoke build below still compiles this commit. Override the pull-only
+  # production compose file so the local-build path remains covered here.
+  COMPOSE_FILE: "docker-compose.yml:docker-compose.build.yml"
 
 jobs:
   docker-smoke:
@@ -171,6 +174,24 @@ jobs:
             echo "- \`${image}:${sha_tag}\`"
             echo "- \`${image}:latest\`"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Verify pull-only GHCR deployment (no local build)
+        if: github.ref == 'refs/heads/main'
+        run: |
+          set -euo pipefail
+          image="ghcr.io/${IMAGE_NAME,,}:sha-${GITHUB_SHA::7}"
+
+          # Stop the locally built smoke container and exercise the actual
+          # production-server path: default compose file, prebuilt GHCR image,
+          # deploy.sh without npm/Docker build on the host. The data volume
+          # stays intact just like a real upgrade.
+          docker compose down
+          unset COMPOSE_FILE
+          export GOREAD_IMAGE="$image"
+          bash deploy.sh
+          curl -fsS http://127.0.0.1:8787/api/health
+          docker compose ps
+          echo "Prebuilt image $image deployed without a local build."
 
       - name: Show container logs
         if: failure()

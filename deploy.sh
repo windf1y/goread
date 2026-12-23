@@ -2,13 +2,13 @@
 # 灯下 GoRead 一键部署脚本（Linux）
 #
 # 用法：chmod +x deploy.sh && ./deploy.sh
-# 流程：检查/安装 Docker 与 Compose v2 → 生成 .env → docker compose up -d --build
-#       → 轮询健康检查（最多约 120 秒）→ 打印访问地址、数据目录与常用命令
-# 可重复执行：更新代码后再次运行即可重建镜像；命名卷 goread-data 中的数据不会丢失。
+# 流程：检查/安装 Docker 与 Compose v2 → 生成 .env → 拉取 GitHub Actions 构建并发布的 GHCR 镜像
+#       → 启动容器 → 轮询健康检查（最多约 120 秒）→ 打印访问地址、数据目录与常用命令
+# 可重复执行：再次运行会拉取最新预编译镜像并重启容器；不会在服务器上编译，命名卷 goread-data 中的数据不会丢失。
 # 不会执行任何删除数据卷、重置数据或清理镜像的危险操作。
 #
 # 说明：本脚本只支持 Linux（Windows 请用 WSL2；macOS 请手动 docker compose）。
-#       完整文档见 docs/DEPLOYMENT.md。
+#       完整文档见 docs/DEPLOYMENT.md。服务器默认只拉取预编译镜像；仅开发机/CI 才需要本地源码构建。
 
 set -euo pipefail
 
@@ -49,14 +49,16 @@ usage() {
 灯下 GoRead 一键部署脚本（Linux）
 
 用法：
-  ./deploy.sh          检查环境 → 构建并启动 → 等待健康检查 → 打印访问地址
+  ./deploy.sh          检查环境 → 拉取预构建镜像并启动 → 等待健康检查 → 打印访问地址
   ./deploy.sh --help   显示本帮助
 
 说明：
   - 需要 Linux，以及 root 或 sudo 权限（仅安装 Docker、启动服务时使用）。
   - 首次运行会自动：安装 Docker（官方 get.docker.com 脚本）与 Compose v2、从 .env.example 生成 .env、
-    构建镜像并启动容器。
-  - 可重复执行：更新代码后再次运行即可重建镜像；数据保存在 goread-data 卷中，不会丢失。
+    拉取 GitHub Actions 预构建的镜像并启动容器。
+  - 不在服务器上运行 npm ci、前端构建或 docker build；2 核 2GB 服务器只拉取预编译镜像。
+  - 可重复执行：再次运行会拉取最新镜像并重建容器；数据保存在 goread-data 卷中，不会丢失。
+  - 可在 .env 设置 GOREAD_IMAGE=ghcr.io/windf1y/goread:sha-<7位提交号> 固定版本，默认 :latest。
   - 不会删除数据卷，也不会执行任何重置操作。
   - 更多说明见 docs/DEPLOYMENT.md。
 EOF
@@ -321,22 +323,6 @@ load_settings() {
   esac
 }
 
-# 可用内存偏低时给一句提醒（不阻断部署）
-warn_if_low_memory() {
-  local avail_kb avail_mb
-  [ -r /proc/meminfo ] || return 0
-  avail_kb="$(awk '/^MemAvailable:/ { print $2; exit }' /proc/meminfo 2>/dev/null || true)"
-  case "$avail_kb" in
-    ''|*[!0-9]*) return 0 ;;
-  esac
-  avail_mb=$((avail_kb / 1024))
-  if [ "$avail_mb" -lt 1200 ]; then
-    warn "当前可用内存约 ${avail_mb} MB，低于建议的 1200 MB。"
-    warn "首次构建镜像（npm ci + vite build）可能临时需要 1GB 以上内存；若构建被系统终止或卡住，"
-    warn "请先按 docs/DEPLOYMENT.md 的“构建时内存不足”增加 2GB swap 后重试（不会影响已有数据）。"
-  fi
-}
-
 # ---------- 健康检查 ----------
 # 通过本机 HTTP 探测 /api/health；优先 curl，其次 wget（都走直连，绕过代理环境变量）
 http_health_ok() {
@@ -410,7 +396,7 @@ detect_lan_ips() {
 }
 
 print_summary() {
-  local dc_prefix="" mountpoint lan_ips ip
+  local dc_prefix="" mountpoint lan_ips ip image
   if [ "${DOCKER[0]:-}" = "sudo" ]; then
     dc_prefix="sudo "
   fi
@@ -452,7 +438,9 @@ print_summary() {
   printf '  停止服务：  %sdocker compose stop goread\n' "$dc_prefix"
   printf '  查看资源：  %sdocker stats goread\n' "$dc_prefix"
   printf '  健康检查：  curl -s %s\n' "$HEALTH_URL"
-  printf '  更新部署：  ./deploy.sh    # 更新代码后重新运行，自动重建镜像；数据保留\n'
+  image="${GOREAD_IMAGE:-$(read_env_value GOREAD_IMAGE 'ghcr.io/windf1y/goread:latest')}"
+  printf '  运行镜像：  %s（GitHub Actions 预构建，服务器不编译）\n' "$image"
+  printf '  更新部署：  ./deploy.sh    # 再次运行会拉取最新预编译镜像并重启；数据保留\n'
   printf '  数据备份：  见 docs/DEPLOYMENT.md 的“数据备份、恢复与迁移”\n'
 
   printf '  访问校验：  首次打开网页需设置校验口令（无账号）；Android App 可在网页端「手机校验」扫码校验\n'
@@ -477,13 +465,13 @@ main() {
   esac
 
   local f os_name compose_version
-  for f in package.json package-lock.json Dockerfile docker-compose.yml .env.example; do
+  for f in docker-compose.yml .env.example; do
     [ -f "$PROJECT_DIR/$f" ] || die "缺少 $f。请在完整的 GoRead 项目目录中运行本脚本。"
   done
 
   os_name="$(uname -s 2>/dev/null || echo unknown)"
   if [ "$os_name" != "Linux" ]; then
-    die "本脚本只支持 Linux（当前系统：${os_name}）。Windows 请在 WSL2 中运行本脚本；macOS / 其他系统请手动执行 docker compose up -d --build。详见 docs/DEPLOYMENT.md。"
+    die "本脚本只支持 Linux（当前系统：${os_name}）。Windows 请在 WSL2 中运行本脚本；macOS / 其他系统请手动执行 docker compose pull goread && docker compose up -d --no-build。详见 docs/DEPLOYMENT.md。"
   fi
 
   printf '%s\n' "${C_BOLD}灯下 GoRead 一键部署${C_RESET}"
@@ -500,12 +488,15 @@ main() {
 
   ensure_env
   load_settings
-  warn_if_low_memory
 
-  info "开始构建镜像并启动容器（首次需要下载依赖并构建前端，可能耗时几分钟，请耐心等待）..."
-  if ! "${COMPOSE[@]}" up -d --build; then
+  info "开始拉取 GitHub Actions 预构建的镜像（只下载，不在服务器上编译）..."
+  if ! "${COMPOSE[@]}" pull goread; then
     printf '\n' >&2
-    die "构建或启动失败。请查看上方 Docker 输出；常见原因：端口 ${HOST_PORT} 被占用、构建内存不足、无法访问 Docker Hub / npm。排查方法见 docs/DEPLOYMENT.md 的“常见问题”。"
+    die "拉取预编译镜像失败。请检查服务器能否访问 ghcr.io、DNS/代理或 Docker 磁盘空间，然后重新运行 ./deploy.sh。若手动设置了 GOREAD_IMAGE，请确认标签存在。排查方法见 docs/DEPLOYMENT.md 的“常见问题”。"
+  fi
+  if ! "${COMPOSE[@]}" up -d --no-build; then
+    printf '\n' >&2
+    die "使用预编译镜像启动失败。请查看上方 Docker 输出；常见原因：端口 ${HOST_PORT} 被占用、Docker 存储空间不足。排查方法见 docs/DEPLOYMENT.md 的“常见问题”。"
   fi
 
   info "等待服务通过健康检查（最多 ${HEALTH_WAIT_SECONDS} 秒）..."

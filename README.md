@@ -66,42 +66,33 @@
 
 ## 快速开始
 
-### 方式 A：`git clone` + Docker Compose（服务器已装 Docker，推荐）
-
-如果服务器已经有 Docker（带 Compose v2），克隆后直接启动即可，**不需要先复制 `.env`**，默认端口 8787、上传上限 100MB、时区 `Asia/Shanghai` 全部可用：
-
-```bash
-git clone https://github.com/windf1y/goread.git
-cd goread
-docker compose up -d --build
-```
-
-如果当前用户没有 Docker 权限，在命令前加 `sudo`（即 `sudo docker compose up -d --build`）。首次构建需要下载基础镜像并运行 `npm ci` + 构建，耗时数分钟；在 2GB 小内存机器上请先看下面的低内存说明 / 先加 swap。
-
-启动后打开 `http://服务器IP:8787`，首次会进入「设置一个校验口令」页面：无需用户名或注册，设置一个至少 8 位的校验口令即可。已有书库不受升级影响。只建议在可信局域网临时设置 `GOREAD_AUTH=off` 关闭访问校验；公网访问请使用 HTTPS。
-
-> 这个「克隆后不创建 `.env` 直接 Docker Compose 启动」的路径已由 GitHub Actions 在干净的 Ubuntu Linux runner 上实际验证通过：构建镜像、容器健康检查、SPA 与 PDF.js 静态资源、TXT 上传解析、SQLite 写入与章节读取均通过。
-
-### 方式 A+：直接拉取 GitHub 预构建镜像（GHCR）
-
-每次推送到 `main`，GitHub Actions 会在 runner 上构建镜像并跑完上面的冒烟测试，通过后发布到 GitHub Container Registry：
+服务器**只需要拉取 GitHub Actions 构建好的预编译镜像**：不需要安装 Node.js，不在服务器运行 `npm ci`，也不执行 `docker build`。每次推送 `main`，Actions 都会在 `ubuntu-latest` 上构建 `linux/amd64` 镜像、运行容器冒烟测试，然后发布到 GitHub Container Registry（GHCR）：
 
 - `ghcr.io/windf1y/goread:latest`
 - `ghcr.io/windf1y/goread:sha-<7 位提交号>`（固定版本，方便回滚）
 
-这样服务器不需要安装 Node.js，也不需要在现场执行 `npm ci` 或前端构建。将 Compose 服务中的 `image` 指向 `ghcr.io/windf1y/goread:latest`（或某个 `sha-` 标签）后运行：
+### 方式 A：`git clone` + Docker Compose（服务器已装 Docker，推荐）
+
+如果服务器已经有 Docker（带 Compose v2），克隆后直接拉取并启动即可，**不需要先复制 `.env`**，默认端口 8787、上传上限 100MB、时区 `Asia/Shanghai` 全部可用：
 
 ```bash
+git clone https://github.com/windf1y/goread.git
+cd goread
 docker compose pull goread
 docker compose up -d --no-build
-curl -s http://127.0.0.1:8787/api/health
 ```
 
-升级只需等待新的 `main` 构建成功，再执行 `docker compose pull goread && docker compose up -d --no-build`；`goread-data` 数据卷不受影响。如果 GHCR 包是私有的，先在服务器上执行 `docker login ghcr.io`（PAT 需要 `read:packages` 权限）。内存紧张的服务器优先使用这种方式，不要在服务器上运行完整的 `docker compose up -d --build`。
+如果当前用户没有 Docker 权限，在命令前加 `sudo`（例如 `sudo docker compose pull goread`）。这就是给 2 核 2GB 服务器准备的默认路径：服务器只下载 GHCR 上已构建好的镜像，不安装构建依赖、不编译前端，通常不需要为构建增加 swap。
+
+启动后打开 `http://服务器IP:8787`，首次会进入「设置一个校验口令」页面：无需用户名或注册，设置一个至少 8 位的校验口令即可。已有书库不受升级影响。只建议在可信局域网临时设置 `GOREAD_AUTH=off` 关闭访问校验；公网访问请使用 HTTPS。
+
+默认的 [docker-compose.yml](docker-compose.yml) 只有 `image`、没有 `build`。升级时等待新的 `main` 构建成功，再执行 `docker compose pull goread && docker compose up -d --no-build`；`goread-data` 数据卷不受影响。需要回滚或固定版本时，在 `.env` 设置 `GOREAD_IMAGE=ghcr.io/windf1y/goread:sha-<7 位提交号>`。当前 GHCR 包可匿名拉取；如果镜像被设为私有，先在服务器上执行 `docker login ghcr.io`（PAT 需要 `read:packages`）。
+
+> 这条默认路径由 GitHub Actions 实际验证：构建 runner 上先用本地覆盖文件从当前源码构建镜像并通过冒烟测试、发布 GHCR；随后在干净 runner 上换回默认的只拉取 compose 文件并执行 `deploy.sh`，不进行本地 build，验证健康检查通过。
 
 ### 方式 B：一键脚本（自动安装 Docker，完全从零）
 
-适合一台干净的 Linux 服务器（Ubuntu / Debian / 常见云主机），脚本会自动检查并安装 Docker、生成 `.env`、构建并启动容器，然后等待健康检查通过并打印访问地址。
+适合一台干净的 Linux 服务器（Ubuntu / Debian / 常见云主机）。脚本会自动检查并安装 Docker、生成 `.env`、拉取 GHCR 预编译镜像并启动容器，然后等待健康检查通过并打印访问地址；**不会在服务器上构建镜像**。
 
 ```bash
 git clone https://github.com/windf1y/goread.git
@@ -110,22 +101,15 @@ bash deploy.sh
 ```
 
 - 默认访问地址：`http://服务器IP:8787`（手机与电脑在同一局域网可直接用内网 IP）。
-- 已装 Docker 也可以用这个脚本：它会生成 `.env`（缺少时才生成，不覆盖已有配置）、执行 `docker compose up -d --build` 并自动等待健康检查，最后打印内网 / 本机访问地址。
+- 已装 Docker 也可以用这个脚本：它会生成 `.env`（缺少时才生成，不覆盖已有配置）、执行 `docker compose pull goread` 与 `docker compose up -d --no-build`，自动等待健康检查，最后打印内网 / 本机访问地址。
 - 需要公网访问、HTTPS、PWA 安装、反向代理（Caddy / Nginx + Basic Auth）、备份恢复、升级与排错，请直接看 **[部署文档](docs/DEPLOYMENT.md)**，其中每一步都给出了可直接复制的命令。
-- 2 核 2GB 小内存机器**建议先加 2GB swap 再构建**；`deploy.sh` 会给出提示，具体见 [低内存说明](docs/DEPLOYMENT.md#13-低内存机器构建前先加-swap重要)。
-- 脚本生成的 `.env` 默认 `GOREAD_PORT=8787`、`MAX_UPLOAD_MB=100`、`TZ=Asia/Shanghai`；已有 `.env` 时重复运行不会覆盖。
-
-手动 Compose（等价于脚本的部署阶段）：
-
-```bash
-cp .env.example .env
-docker compose up -d --build
-curl http://127.0.0.1:8787/api/health
-```
+- 2 核 2GB 小内存机器直接使用默认路径即可，不需要为构建准备 swap；运行时的内存上限仍是 512MB。
+- 脚本生成的 `.env` 默认 `GOREAD_PORT=8787`、`MAX_UPLOAD_MB=100`、`TZ=Asia/Shanghai`、`GOREAD_IMAGE=ghcr.io/windf1y/goread:latest`；已有 `.env` 时重复运行不会覆盖。
+- 需要在本机从源码构建的开发机或 CI（不推荐低内存服务器）：`docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`。这条可选路径需要约 1GB 以上内存，见[部署文档的本地构建说明](docs/DEPLOYMENT.md#13-低内存机器服务器只拉取预编译镜像)。
 
 ### 方式 C：不用 Docker，直接 Node.js 运行
 
-需要 **Node.js 24（最低 22.13，因为使用内置 `node:sqlite`）**。项目无原生编译依赖。
+需要 **Node.js 24（最低 22.13，因为使用内置 `node:sqlite`）**。这种方式必须在目标机 `npm ci && npm run build`，**不适合 2 核 2GB 服务器**；请优先使用上面的 GHCR 预编译镜像。项目无原生编译依赖。
 
 ```bash
 npm ci
@@ -165,6 +149,7 @@ npm run dev
 | `MAX_UPLOAD_MB` | `100` | 通用上传上限；默认主要约束 PDF 体积（其他格式另有固定上限，见下表） |
 | `TZ` | 容器内 `Asia/Shanghai` | 影响阅读统计的“今天”和日志时区；直接运行 Node 时同样遵循该环境变量 |
 | `GOREAD_AUTH` | `on` | 访问校验总开关。默认开启；仅可信局域网或自动化回归可显式设为 `off`，关闭后网页与 API 直接开放 |
+| `GOREAD_IMAGE` | `ghcr.io/windf1y/goread:latest` | Docker Compose 默认拉取的预编译镜像；可固定为 GitHub Actions 发布的 `sha-<7 位提交号>` 标签以回滚 |
 
 ### 上传大小与内存保护
 
@@ -189,11 +174,11 @@ npm run dev
 - 容器限制 `mem_limit: 512m`、`cpus: 1.5`，Node 堆 `--max-old-space-size=384`；单进程运行，无外部数据库和 Redis。
 - 上传流式落盘，不整本进入内存；真正占内存的是解析阶段，因此文本 / EPUB / MOBI 设置了上面的固定上限。
 - 实测（Windows + Node 24 开发环境）：空闲生产进程 Working Set 约 55–78MB；极端 600 章、解压后 36MB 重复文本的 EPUB，在 384MB 堆限制下解析后 RSS 约 378MB，用时约 12 秒（无堆上限时 RSS 约 560MB）；普通小说通常远低于此。
-- 首次 `docker compose build`（`npm ci` + Vite + tsup）本身可能需要 1GB 以上内存，建议按部署文档先加 **2GB swap**，或在本机构建后把镜像传到服务器。
+- 默认部署只从 GHCR 拉取由 GitHub Actions 构建、冒烟并发布的 `linux/amd64` 镜像，**不在服务器执行 `npm ci`、Vite 或 `docker build`**，2 核 2GB 无需为构建准备 swap。只有可选的本地源码构建（开发机 / CI）才需要约 1GB 以上内存。
 - 解析为单进程同步工作；导入一部很大的书时，其他请求会短暂排队，这是个人阅读器场景下为低内存做的取舍。
 - 移动端和桌面端都以静态轻量前端为主，PDF 按需加载 PDF.js 分包；大 PDF 的渲染内存主要消耗在客户端浏览器。
 
-更完整的建议（swap、Caddy/Nginx、HTTPS、PWA、备份恢复、升级）见 **[部署文档](docs/DEPLOYMENT.md)**。
+更完整的建议（预编译镜像、Caddy/Nginx、HTTPS、PWA、备份恢复、升级）见 **[部署文档](docs/DEPLOYMENT.md)**。
 
 ## 项目结构
 
@@ -223,7 +208,7 @@ npm run dev
 ├─ scripts/                图标生成、E2E 测试服务器等辅助脚本
 ├─ docs/DEPLOYMENT.md      从零部署与运维手册（中文）
 ├─ docs/ANDROID.md         Android 使用、扫码校验、签名与构建说明
-├─ Dockerfile / docker-compose.yml / deploy.sh / .env.example
+├─ Dockerfile / docker-compose.yml / docker-compose.build.yml / deploy.sh / .env.example
 └─ playwright.config.ts / vitest.config.ts / tsup.config.ts / vite.config.ts
 ```
 
@@ -259,7 +244,7 @@ npm run test:e2e    # Playwright：17 个桌面与手机视口 E2E 测试（自�
 - **本次 GitHub Actions（`ubuntu-latest`）实际通过**：提交 [`b03158a`](https://github.com/windf1y/goread/commit/b03158aaf762bfc36af7c338f2e3e548c86747bb) 的 [Android APK 运行](https://github.com/windf1y/goread/actions/runs/51252782568) 完成 `lintDebug`、10 项 JVM 单元测试、`assembleRelease`、签名/包信息校验、Artifact 上传，并更新 [android-v1.0.0 发布页](https://github.com/windf1y/goread/releases/tag/android-v1.0.0)；[Docker build, smoke test & publish 运行](https://github.com/windf1y/goread/actions/runs/51252782423) 在干净 runner 上构建并启动容器，首次设置口令、会话 Cookie、二维码认领/重放、上传 TXT 与章节读取的冒烟测试全部通过。
 - **本次本地已验证（Windows + Node 24 + Chrome + JDK 21 + Android SDK 35）**：`npm run typecheck`、`npm test`（40 项）、`npm run test:e2e`（17 项）、`npm run build`；Android 的 Lint、10 项 JVM 单元测试、Debug 与签名 Release APK 构建和签名/包信息校验。`deploy.sh` 等既有脚本未改动（继续沿用此前验证结果）。
 - **仍需确认**：真实 Android 手机（尤其无 GMS 的华为设备）上的相机扫码、系统文件选择器和 WebView 表现；2 核 2GB 主机上的实际运行表现；真实华为浏览器 PWA 安装/Wake Lock。当前环境没有 Android 模拟器/真机，原生界面未做设备截图级验证。
-- 低内存策略基于本机解析基准测试与代码分析，部署文档给出了 swap 与保守参数。
+- 低内存策略基于本机解析基准测试与代码分析，部署文档给出了保守参数。当前开发环境没有 Docker daemon；默认部署的「只拉取预编译镜像、不本地 build」路径由 GitHub Actions 的 Docker 工作流在 Linux runner 上实际执行验证。
 
 ## 使用与安全提醒
 
@@ -272,13 +257,14 @@ npm run test:e2e    # Playwright：17 个桌面与手机视口 E2E 测试（自�
 
 ## 后续发布到 GitHub
 
-远端已配置为 <https://github.com/windf1y/goread>，当前代码在 `main` 分支。日常更新：
+远端已配置为 <https://github.com/windf1y/goread>，当前代码在 `main` 分支。日常更新（服务器只拉取镜像，不编译）：
 
 ```bash
 # 服务器上（以 /opt/goread 为例）
 cd /opt/goread
 git pull --ff-only
-docker compose up -d --build
+docker compose pull goread
+docker compose up -d --no-build
 ```
 
-数据保存在命名卷 `goread-data`，重建容器不会丢书。推送新的提交后，GitHub Actions 的 **Docker build & smoke test** 流程会在干净 Linux runner 上实际执行 `docker compose up -d --build`、等待健康检查，并验证首次设置校验口令、Cookie 会话与一次性二维码配对（见 `.github/workflows/docker.yml`）。涉及 `android/**` 的推送还会触发 **Android APK** 流程，测试、Lint、构建并校验签名 APK，上传 Artifact 并在 Release 发布 APK（见 `.github/workflows/android.yml` 与 [docs/ANDROID.md](docs/ANDROID.md)）。
+数据保存在命名卷 `goread-data`，重建容器不会丢书。推送新的提交后，GitHub Actions 的 **Docker build, smoke test & publish** 流程会在干净 Linux runner 上从源码构建镜像、验证首次设置校验口令 / Cookie 会话 / 一次性二维码配对 / 上传读取，再把镜像发布到 GHCR；随后还会用默认 Compose 文件和 `deploy.sh` 验证「只拉取预编译镜像、不本地 build」的服务器部署路径（见 `.github/workflows/docker.yml`）。涉及 `android/**` 的推送还会触发 **Android APK** 流程，测试、Lint、构建并校验签名 APK，上传 Artifact 并在 Release 发布 APK（见 `.github/workflows/android.yml` 与 [docs/ANDROID.md](docs/ANDROID.md)）。

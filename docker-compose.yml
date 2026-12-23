@@ -1,6 +1,9 @@
 # 灯下 GoRead 单机部署编排（Docker Compose v2，单进程，无 cluster）
-# 首次使用：./deploy.sh（推荐，自动生成 .env 并等待健康检查）
-# 或手动：  cp .env.example .env && docker compose up -d --build
+# 默认拉取 GitHub Actions 构建并测试后发布到 GHCR 的预编译镜像：服务器只拉取，不安装 Node、不 build。
+# 首次使用：./deploy.sh（推荐，自动生成 .env、拉取镜像并等待健康检查）
+# 或手动：  docker compose pull goread && docker compose up -d --no-build
+# 升级：    docker compose pull goread && docker compose up -d --no-build
+# 开发/CI 想从源码本地构建：docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 # 停止（保留数据）：docker compose down
 # 警告：docker compose down -v 会删除 goread-data 卷（全部书籍、笔记、进度），不要随意执行。
 
@@ -8,10 +11,8 @@ name: goread
 
 services:
   goread:
-    image: goread:local
-    build:
-      context: .
-      dockerfile: Dockerfile
+    # 由 .github/workflows/docker.yml 构建、冒烟后推送；可在 .env 用 GOREAD_IMAGE 固定到发布的版本标签。
+    image: "${GOREAD_IMAGE:-ghcr.io/windf1y/goread:latest}"
     container_name: goread
     init: true
     restart: unless-stopped

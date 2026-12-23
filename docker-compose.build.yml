@@ -1,0 +1,12 @@
+# 可选的本地源码构建覆盖文件，仅用于开发机或 GitHub Actions 冒烟测试。
+#
+# 2 核 2GB 的线上服务器请直接使用 docker-compose.yml 拉取 GHCR 预编译镜像，不要使用本文件：
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+#
+# 本地构建（npm ci + Vite + tsup）可能需要 1GB 以上内存，明显高于运行时的 512MB 容器上限。
+services:
+  goread:
+    image: goread:local
+    build:
+      context: .
+      dockerfile: Dockerfile

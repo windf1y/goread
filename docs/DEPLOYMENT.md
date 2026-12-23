@@ -2,7 +2,7 @@
 
 这份文档面向第一次部署的用户：照着一节节复制命令，就能在 Linux 服务器上把「灯下 GoRead」跑起来，并用 Windows 10 电脑和华为手机访问。
 
-- 默认部署方式：**Docker Compose 单容器**（镜像内已包含 Node.js 与全部依赖，宿主机不需要安装 Node/npm）。
+- 默认部署方式：**Docker Compose 单容器**。默认使用 GitHub Actions 在 runner 上构建、冒烟并发布到 GitHub Container Registry（GHCR）的预编译镜像；**服务器只拉取镜像，不安装 Node/npm，也不在本地编译**，适合 2 核 2GB 小主机。
 - 默认访问方式：`http://<服务器局域网 IP>:8787`。
 - 所有数据（书库、原文、封面、笔记、进度、阅读统计）都在 Docker 命名卷 **`goread-data`** 里，升级不会丢。
 - 本文命令默认在项目目录（例如 `/opt/goread`）下执行；如果提示 Docker 权限不足，请在命令前加 `sudo`。
@@ -46,15 +46,15 @@
 | --- | --- |
 | 系统 | Linux x86_64，推荐 Ubuntu 22.04/24.04、Debian 12 等带 **systemd** 的主流发行版 |
 | 权限 | `root` 或可用的 `sudo` 账号（用于安装 Docker、启动服务） |
-| CPU / 内存 | 2 核 2GB 即可运行；**首次构建镜像需要较多内存（约 1GB+），内存紧张时先加 swap**（见 1.3） |
+| CPU / 内存 | 2 核 2GB 即可运行；默认部署只拉取预编译镜像，不在服务器构建（运行时容器上限 512MB） |
 | 磁盘 | 建议至少 10GB 可用（镜像约 1GB 级，书库和上传另算；40GB 磁盘足够） |
-| 网络 | 首次安装/构建需能访问 `get.docker.com`、Docker Hub、npm registry；只在内网使用也要能出网下载镜像和依赖 |
+| 网络 | 安装 Docker 需能访问 `get.docker.com`；部署需能访问 `ghcr.io` 拉取预编译镜像。服务器不需要访问 npm registry |
 | 端口 | 默认 `8787/tcp`；如加 Caddy/Nginx，再放行 `80/443` |
 | 浏览器 | Windows 10 用 Chrome/Edge；华为手机用 EMUI 自带浏览器（Chromium 内核）或 Chrome |
 
 部署完成后，服务器上会多出：
 
-- 镜像 `goread:local`（多阶段构建，运行时**不含** devDependencies 与源码）
+- GHCR 镜像 `ghcr.io/windf1y/goread:latest`（也可固定到某个 `sha-<7 位提交号>` 标签；运行时**不含** devDependencies 与源码）
 - 容器 `goread`（单进程 Node，`init: true`，`restart: unless-stopped`，内存上限 512MB，CPU 上限 1.5 核）
 - 数据卷 `goread-data`，挂载到容器内 `/data`
 - Docker 日志：单文件最大 10MB、最多保留 3 个（自动轮转）
@@ -68,9 +68,14 @@ df -h /                       # 看根分区剩余空间
 sudo ss -ltnp | grep ':8787' || echo '8787 端口空闲'
 ```
 
-### 1.3 低内存机器：构建前先加 swap（重要）
+### 1.3 低内存机器：服务器只拉取预编译镜像
 
-目标机器只有 2GB 内存且当前可用不足 700MB。**运行时**容器已被限制在 512MB（Node 堆 384MB），不会吃满整机；但**首次构建镜像**（`npm ci` + `npm run build`）不在这个限制里，可能临时需要 1GB 以上内存。如果构建时进程被系统杀掉、卡死或报 `Killed` / `JavaScript heap out of memory`，请先增加 2GB swap 再重试：
+2 核 2GB 服务器**不需要构建镜像**。默认的 `docker-compose.yml` 不包含 `build`，`./deploy.sh` 也只执行 `docker compose pull` 与 `docker compose up -d --no-build`：镜像里的 Node.js、后端和前端资源由 GitHub Actions 的 `ubuntu-latest` runner 构建、通过冒烟测试后推送到 GHCR。服务器只需有访问 `ghcr.io` 的网络和放镜像的磁盘空间，不需要安装 Node/npm，也不需要为构建增加 swap。**运行时**容器仍限制为 512MB（Node 堆上限 384MB），不会吃满整机。
+
+以下步骤仅在**开发机/CI 要从源码本地构建**（可选，不推荐 2GB 服务器）时才需要：
+
+1. 使用构建覆盖文件：`docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`
+2. 本地构建（`npm ci` + `npm run build`）不受容器 `mem_limit: 512m` 约束，可能临时需要 1GB 以上内存。内存不足时按需增加 2GB swap：
 
 ```bash
 free -h
@@ -84,7 +89,7 @@ free -h                       # 确认 Swap 已生效
 ```
 
 > 若 `fallocate` 报错（少数文件系统不支持），可改用：`sudo dd if=/dev/zero of=/swapfile bs=1M count=2048 status=progress`，再执行后面的 `chmod` / `mkswap` / `swapon`。
-> `./deploy.sh` 在可用内存低于约 1200MB 时也会打印提醒，但不会自动修改系统。换机器构建或使用预构建镜像的替代做法见[构建时内存不足 / 很慢 / 失败](#构建时内存不足--很慢--失败)。
+> 默认部署不需要加 swap；本地构建失败的处理见[镜像拉取失败 / 本地源码构建内存不足](#镜像拉取失败--本地源码构建内存不足)。
 
 ---
 
@@ -99,12 +104,12 @@ chmod +x deploy.sh
 ./deploy.sh
 ```
 
-脚本会依次做这些事（**不会**删除数据卷，不会执行任何重置操作）：
+脚本会依次做这些事（**不会**删除数据卷，不会在服务器编译，也不会执行任何重置操作）：
 
 1. 检查 `docker` 与 `docker compose`（仅支持 Compose v2）。
 2. 如果没装 Docker：检测 root/sudo，缺少 curl/wget 时先装下载工具，然后用官方 `https://get.docker.com` 脚本安装 Docker，启动并 `enable` 开机自启。
 3. 如果没有 `.env`，从 `.env.example` 复制生成（已有 `.env` 不会被覆盖）。
-4. 执行 `docker compose up -d --build` 构建镜像并启动容器（首次会下载基础镜像和依赖，耗时几分钟，请耐心等待）。
+4. 执行 `docker compose pull goread` 从 GHCR 拉取 GitHub Actions 构建好的预编译镜像，再 `docker compose up -d --no-build` 启动容器（不在服务器执行 `npm ci`、Vite 或 `docker build`）。
 5. 轮询 `/api/health`（curl、wget 或 `docker inspect` 健康状态互为兜底），最多等约 120 秒。
 6. 成功后打印**本机 / 局域网访问地址**、数据卷位置和常用命令。
 
@@ -126,7 +131,7 @@ chmod +x deploy.sh
 - 如果当前用户没有 sudo 权限，请改用 `sudo ./deploy.sh`，或让管理员把用户加入 `docker` 组：`sudo usermod -aG docker "$USER"`，重新登录后再运行（脚本本身不需要一直用 root）。
 - 脚本只支持 Linux；Windows 请用 WSL2，macOS/其他系统请用手动 Compose。
 - 若系统**没有 systemd**（部分 LXC 容器、WSL1 等），脚本会给出手动安装/启动 Docker 的提示后退出，不会乱改系统；这类环境请先自行安装并启动 Docker + Compose v2，或改用普通 Linux 虚拟机/WSL2。
-- **可重复执行**：更新代码（`git pull` 或覆盖上传）后再次 `./deploy.sh`，会自动重建镜像并重启容器；`.env` 与 `goread-data` 卷保持不变。
+- **可重复执行**：再次 `./deploy.sh` 会拉取最新的预编译镜像并重启容器（如代码和 Compose 文件有更新，建议先 `git pull --ff-only`）；`.env` 与 `goread-data` 卷保持不变，不在服务器上编译。
 - 脚本不会执行 `docker compose down -v`、`docker volume rm` 等危险操作。
 
 > 首次运行后，可以按需修改 `.env`（端口、上传上限、时区），再重新运行 `./deploy.sh` 或 `docker compose up -d` 使其生效。详见[配置说明](#6-配置说明env)。
@@ -135,7 +140,7 @@ chmod +x deploy.sh
 
 ## 3. 方式 B：手动 Docker Compose
 
-适合已经装好 Docker 的用户，或想自己掌控每一步的人。需要 Docker Engine 与 **Docker Compose v2**（命令是 `docker compose`，不是旧的 `docker-compose`）。**服务器已有 Docker 时，克隆后最短只需要 `docker compose up -d --build`，不需要先创建 `.env`**（Compose 内置默认值：端口 8787、上传上限 100MB、时区 Asia/Shanghai）：
+适合已经装好 Docker 的用户，或想自己掌控每一步的人。需要 Docker Engine 与 **Docker Compose v2**（命令是 `docker compose`，不是旧的 `docker-compose`）。**服务器已有 Docker 时，克隆后最短只需要拉取 GHCR 预构建镜像并启动，不需要先创建 `.env`，也不需要编译**（Compose 内置默认值：端口 8787、上传上限 100MB、时区 Asia/Shanghai）：
 
 ```bash
 git clone https://github.com/windf1y/goread.git /opt/goread
@@ -148,8 +153,9 @@ docker compose version
 # 2) （可选）准备配置：纯默认值可跳过这一步；需要改端口/上传上限/时区时再执行并编辑 .env
 cp .env.example .env
 
-# 3) 构建镜像并后台启动（首次较慢）
-docker compose up -d --build
+# 3) 拉取 GitHub Actions 预构建的镜像并后台启动（服务器不本地 build）
+docker compose pull goread
+docker compose up -d --no-build
 
 # 4) 查看状态（通常 15~30 秒内变为 healthy）
 docker compose ps
@@ -166,8 +172,9 @@ curl -s http://127.0.0.1:8787/api/health
 
 > 响应里的 `maxUploadMb` 是当前生效的通用上传上限，上传弹窗会读取它显示“单本最大 XXX MB”。
 
-- 修改代码或升级后：`docker compose up -d --build`。
+- 升级到新的预构建镜像：`docker compose pull goread && docker compose up -d --no-build`。
 - 只改了 `.env`（端口、上传上限、时区）：`docker compose up -d`（不需要 `--build`，Compose 会按新配置重建容器）。
+- 本地从源码构建（可选的开发/CI 路径，需要约 1GB 以上内存）：`docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`。
 - 如果 `docker` 提示权限不足：`sudo docker compose ...`，或把用户加入 `docker` 组后重新登录。
 - 没有 Docker 时，手动安装请参考 Docker 官方文档：<https://docs.docker.com/engine/install/>；装完后还需要按发行版安装 `docker-compose-plugin`。用方式 A 的脚本可以自动完成这些。
 
@@ -256,6 +263,7 @@ curl -s http://127.0.0.1:8787/api/health
 | `MAX_UPLOAD_MB` | `100` | 通用上传大小上限（MB）。**默认 100**：上传本身流式落盘，但 EPUB/MOBI 等解析仍会占内存；TXT/FB2/HTML/Markdown/EPUB/MOBI/AZW3 另有更低的固定格式上限（不受本变量影响）。小内存主机不要随意调大，详见[第 7 节](#7-上传大小与内存风险max_upload_mb)。 |
 | `TZ` | `Asia/Shanghai` | 时区。影响阅读统计里“今天”的日期与日志时间；中国用户保持默认即可。 |
 | `GOREAD_AUTH` | `on` | 访问校验总开关。保持 `on`（默认）；**仅可信局域网或自动化回归**才可显式设为 `off`，关闭后网页和 API 直接开放，不需要也不会显示校验。 |
+| `GOREAD_IMAGE` | `ghcr.io/windf1y/goread:latest` | Docker Compose 拉取的预构建镜像。可设为 GitHub Actions 推送的 `ghcr.io/windf1y/goread:sha-<7 位提交号>` 固定版本或回滚；不需要在服务器 build。 |
 
 修改后如何生效：
 
@@ -263,9 +271,12 @@ curl -s http://127.0.0.1:8787/api/health
 # 编辑 .env（例如改端口或上传上限）
 nano .env
 
-# 方式一：只应用配置变化（不重新构建镜像，更快）
+# 方式一：端口、上传上限、时区等配置变化（不重新构建镜像）
 docker compose up -d
-# 方式二：重新运行脚本（会重建镜像，但配置同样生效）
+# 若改了 GOREAD_IMAGE：先拉取该标签再重建容器
+docker compose pull goread
+docker compose up -d --no-build
+# 方式二：重新运行脚本（会拉取最新预编译镜像，配置同样生效）
 ./deploy.sh
 
 # 确认容器里的环境变量（以 MAX_UPLOAD_MB 为例，应输出新值）
@@ -609,7 +620,7 @@ curl -s http://127.0.0.1:8787/api/health
 ### 9.4 迁移到新服务器
 
 1. **旧服务器**：按 9.2 备份，得到 `goread-data-YYYYMMDD-HHMMSS.tar.gz`；停止旧服务（`docker compose stop goread` 或 `docker compose down`）。
-2. 把**项目目录**（至少包括代码、`Dockerfile`、`docker-compose.yml`、`.env`）和备份 tar 传到新服务器，例如都放到 `/opt/goread` 与 `~/goread-backups/`。
+2. 把**项目目录**（至少包括 `docker-compose.yml`、`deploy.sh`、`.env.example` 和你的 `.env`；也可以直接重新 `git clone`）和备份 tar 传到新服务器，例如都放到 `/opt/goread` 与 `~/goread-backups/`。
 3. **新服务器**：先按[方式 A](#2-方式-a一键脚本推荐)或[方式 B](#3-方式-b手动-docker-compose)部署起来（空库也能通过健康检查），然后按 9.3 停容器 → 恢复备份 → `docker compose up -d`。
 4. 在新服务器上验证 `http://<新IP>:8787/api/health` 和书架内容；再把手机/电脑的访问地址改成新地址。
 5. 确认无误后，旧服务器可以 `docker compose down`（不删卷）作为回退保留；确认不需要后再自行清理。
@@ -632,7 +643,7 @@ curl -s http://127.0.0.1:8787/api/health
 cd /opt/goread
 mkdir -p data
 sudo chown -R 1000:1000 data    # 必须让容器内 node 用户（UID 1000）可写，否则会报权限/SQLite 错误
-./deploy.sh                     # 或 docker compose up -d --build
+./deploy.sh                     # 或 docker compose pull goread && docker compose up -d --no-build
 ```
 
 之后：
@@ -648,8 +659,8 @@ sudo chown -R 1000:1000 data    # 必须让容器内 node 用户（UID 1000）�
 cd /opt/goread
 docker compose down               # 停容器并删容器/网络；不删数据卷
 docker volume rm goread-data      # 删除全部数据（书籍、笔记、进度、设置）—— 不可恢复！
-# 可选：删除本地镜像
-docker rmi goread:local
+# 可选：删除本地缓存的预编译镜像
+docker rmi ghcr.io/windf1y/goread:latest
 ```
 
 再次部署前请确认已备份。**不要在还有想保留的数据时执行 `docker compose down -v` 或 `docker volume rm`。**
@@ -670,9 +681,9 @@ cd /opt/goread
 git pull                          # 如果项目是用 git 管理的；或手动上传/覆盖新代码
 # 注意：不要覆盖服务器上的 .env 和 data（如果用了本地目录映射）
 
-# 3) 重新部署：自动重建镜像并重启，等待健康检查通过
+# 3) 重新部署：拉取 GitHub Actions 已发布的预编译镜像并重启，等待健康检查通过
 ./deploy.sh
-# 等价于：docker compose up -d --build
+# 等价于：docker compose pull goread && docker compose up -d --no-build
 
 # 4) 验证
 curl -s http://127.0.0.1:8787/api/health
@@ -680,7 +691,7 @@ docker compose ps
 ```
 
 - `./deploy.sh` 不会覆盖已有的 `.env`；数据卷 `goread-data` 保留。
-- 如果新版本构建失败，旧容器一般会继续运行；修复后再重新执行即可。
+- 如果 GitHub Actions 构建失败或尚未发布新镜像，旧容器会继续运行；到仓库 Actions 页面修复并等待新镜像发布后再执行 `./deploy.sh`，不要在 2GB 服务器上改成本地构建。
 - 浏览器/PWA 可能仍显示旧页面：刷新一两次，或关闭 PWA 再打开；仍不行再清除该站点的浏览器数据（**不是**服务器数据）后重新访问/安装。Service Worker 会按新资源哈希更新静态文件。
 - 可选清理旧悬空镜像：`docker image prune -f`（只会清理没有标签的悬空镜像，不动数据卷）。
 - 如果改了 `.env` 里的变量，新代码不会改它；按第 6 节确认默认值是否需要更新（例如 `MAX_UPLOAD_MB`）。
@@ -752,30 +763,18 @@ docker compose logs --tail=100 goread
 - 默认上限：容器 `512m` 内存、`1.5` CPU；Node 堆 `--max-old-space-size=384`。空闲时占用通常不高，导入大书时会明显上升。
 - `OOMKilled=true` 或退出码 `137`：容器撞到内存上限被 OOM 杀掉（`restart: unless-stopped` 会自动拉起）。先看是否在导入大书：TXT/FB2/HTML/MD/EPUB/MOBI/AZW3 已有 10~60MB 的固定格式上限，请换更小的来源文件或拆分；若容器在重试/空闲时也被杀，检查宿主余量并降低 `mem_limit` 之外的并发或增加 swap，见[第 7 节](#7-上传大小与内存风险max_upload_mb)。
 - 在 2 核 2GB 小主机上，不建议无脑调大 `mem_limit`；如果确实需要，保证宿主机/swap 有富余，并同步调整 `NODE_OPTIONS`。观察 `free -h`、`docker stats` 与 `dmesg | tail`（看系统 OOM 记录）。
-- 不要同时运行其他吃内存的服务（数据库、面板、构建任务等）；首次构建时尤其如此。
+- 不要同时运行其他吃内存的服务（数据库、面板、本地构建任务等）。
 
-### 构建时内存不足 / 很慢 / 失败
+### 镜像拉取失败 / 本地源码构建内存不足
 
-首次 `./deploy.sh` 会构建镜像：下载基础镜像（`node:24-bookworm-slim`）、`npm ci`、`npm run build`。构建阶段不受容器 `mem_limit: 512m` 约束，可能临时占用 1GB+ 内存；在只有 2GB 且可用不足 700MB 的机器上容易吃紧。
+默认 `./deploy.sh` 与 `docker compose pull goread` 只下载 GHCR 上 GitHub Actions 构建好的镜像，不在服务器编译，2 核 2GB 机器不需要安装 Node/npm，也不需要为构建加 swap。
 
-- 先按 [1.3](#13-低内存机器构建前先加-swap重要) 加 2GB swap，关闭其他占内存的服务，再重试。
-- 失败时看输出：`Killed`/`137`/`JavaScript heap out of memory` → 内存问题；`ETIMEDOUT`/`ECONNRESET`/`TLS` → 网络问题，重试或检查服务器到 Docker Hub、npm registry 的网络/代理。
-- 报 `npm ci` 相关错误：确认 `package.json` 与 `package-lock.json` 同时更新（不要只替换其中一个）。
-- **低内存替代方案（进阶）**：在内存充足的电脑（Linux 或 Docker Desktop，注意架构需为 `linux/amd64`）上构建并导出镜像，再传到服务器加载：
-
-  ```bash
-  # 在内存充足的机器上，项目目录内执行：
-  docker build --platform linux/amd64 -t goread:local .
-  docker save goread:local | gzip > goread-image.tar.gz
-
-  # 传到服务器项目目录后，在服务器执行：
-  gzip -dc goread-image.tar.gz | docker load
-  docker compose up -d --no-build    # 使用已加载的镜像，不在服务器上重新构建
-  curl -s http://127.0.0.1:8787/api/health
-  ```
-
-  之后若要更新，需要重新导出加载镜像；`./deploy.sh` 会强制走构建流程，这种场景请直接用上面的 `docker compose up -d --no-build`。
-- 构建失败时，旧容器一般不受影响（Compose 会先构建，成功后才替换）。
+- 拉取失败时先看报错：`TLS handshake timeout`、`Client.Timeout exceeded`、`no such host` 或 `connection refused` 通常是网络/DNS/代理问题；确认服务器能访问 `https://ghcr.io` 后重试。镜像在 Docker Hub 以外的 GHCR，服务器需要放行 `ghcr.io` 和它返回的 CDN 下载域名。
+- `manifest unknown`：`.env` 里的 `GOREAD_IMAGE` 可能固定到了未发布或拼错的标签。改回 `ghcr.io/windf1y/goread:latest`，或使用 GitHub Actions Docker 工作流摘要中列出的 `sha-<7 位提交号>`。
+- `unauthorized` / `denied`：如果仓库管理员把 GHCR 包改成了私有，需要先在服务器 `docker login ghcr.io`（PAT 需 `read:packages`）或把包重新设为公开。
+- 预编译镜像面向 `linux/amd64`（文档要求 x86_64）；ARM 服务器不能直接运行该镜像。
+- **只有开发机/CI 的本地源码构建**才需要更多内存：`docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build`。构建阶段（`npm ci` + `npm run build`）不受容器 `mem_limit: 512m` 约束，可能占用 1GB+；若在内存不足的机器上做开发构建，先按 [1.3](#13-低内存机器服务器只拉取预编译镜像) 增加 2GB swap 并关闭其他占内存服务。`Killed`/`137`/`JavaScript heap out of memory` 表示内存不足，`ETIMEDOUT`/`ECONNRESET`/`TLS` 表示网络问题。
+- 线上服务器不要用上面的本地构建命令。GitHub Actions 构建失败时旧容器不受影响，修复并等待新镜像发布后再执行 `./deploy.sh` 即可。
 
 ### Docker 安装失败 / 权限不足 / 没有 systemd
 
@@ -846,17 +845,18 @@ docker volume inspect goread-data --format '{{.Mountpoint}}'
 以下命令均在项目目录（如 `/opt/goread`）下执行；提示权限不足时在 `docker` 前加 `sudo`。
 
 ```bash
-./deploy.sh                               # 一键部署 / 更新（检查环境→构建→启动→健康检查）
+./deploy.sh                               # 一键部署 / 更新（检查环境→拉取预编译镜像→启动→健康检查）
 ./deploy.sh --help                        # 查看脚本帮助
 
+docker compose pull goread                # 拉取 GitHub Actions 最新发布的预编译镜像（不本地 build）
+docker compose up -d --no-build           # 用已拉取的镜像启动或重建容器
 docker compose ps                         # 容器状态（healthy / starting / restarting）
 docker compose logs -f --tail=100 goread  # 跟踪日志（Ctrl+C 退出）
 docker compose logs --tail=100 goread     # 看最近 100 行日志
 docker compose restart goread             # 重启容器（不重建）
 docker compose stop goread                # 停止（数据保留）
 docker compose start goread               # 启动已停止的容器
-docker compose up -d                      # 应用 .env / compose 配置变化（必要时重建容器，不重建镜像）
-docker compose up -d --build              # 重新构建镜像并启动（升级代码时用）
+docker compose up -d                      # 应用 .env / compose 的端口、上传上限等变化（必要时重建容器）
 docker compose down                       # 停止并删除容器/网络；数据卷保留
 docker compose exec goread sh             # 进容器排查（一般不需要；退出输入 exit）
 
@@ -865,6 +865,12 @@ docker stats --no-stream goread           # 看一次资源占用
 docker inspect goread --format 'OOMKilled={{.State.OOMKilled}} ExitCode={{.State.ExitCode}}'
 docker volume inspect goread-data --format '{{.Mountpoint}}'
 curl -s http://127.0.0.1:8787/api/health  # 健康检查（改端口后替换 8787）
+```
+
+仅开发机/CI 可选地从源码构建（**不要在生产小内存服务器执行**，需约 1GB 以上内存）：
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
 ```
 
 > ⚠️ 再次提醒：`docker compose down -v`、`docker volume rm goread-data`、恢复备份时的 `rm -rf /data/*` 都会**不可逆地删除数据**。执行前确认已备份、命令和目标无误。
