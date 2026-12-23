@@ -132,12 +132,12 @@ android/
 
 `scripts/gen-android-icons.py` 从 `public/icons/` 重新生成 Android 启动图标和校验页 logo；生成结果已提交，正常构建不需要 Python。
 
-### 本地已完成的验证（1.0.0）
+### 已完成的验证（1.0.0）
 
 - `lintDebug`、`testDebugUnitTest`、`assembleDebug`、`assembleRelease` 通过；10 个 Android JVM 单元测试覆盖地址规范化、配对码、二维码载荷与 Cookie 解析。Lint 为 0 error、1 warning：minSdk 已是 26 时提示自适应图标可不带 `-v26`，但移到默认目录会导致 AAPT 找不到 manifest 引用的图标，因此保留 `mipmap-anydpi-v26`。
 - Release APK（约 3.17 MB）通过 `apksigner verify`（APK Signature Scheme v2/v3）与 `aapt2 dump badging`，包名 `com.goread.app`、版本 `1.0.0`、minSdk 26。
 - 后端访问校验测试覆盖：首次设置、口令哈希、Cookie 属性、会话撤销/过期、口令尝试限速、二维码生成/认领/重放/过期/替换/限速；Playwright 在真实 Chrome 中覆盖首次设置、口令校验、二维码弹窗（含手机访问地址修改与轮询连接成功）、手机视口无横向溢出和退出后缓存清理。
-- 网页端与后端在 Windows + Node 24 + Chrome 下本地验证通过。**GitHub Actions 的 Android APK 工作流与更新后的 Docker 冒烟测试需要推送到 GitHub 后才会在 runner 上实际执行**；在 CI 首次绿灯前，请把本地构建结果作为已验证范围，不要把“工作流已配置”当作“已在 GitHub 编译通过”。（如果本次改动已推送且 Actions 已成功，请以仓库 Actions 页面为准更新本节。）
+- 网页端与后端在 Windows + Node 24 + Chrome 下本地验证通过。提交 [`b03158a`](https://github.com/windf1y/goread/commit/b03158aaf762bfc36af7c338f2e3e548c86747bb) 的 [Android APK 工作流运行](https://github.com/windf1y/goread/actions/runs/51252782568) 已在 GitHub 的 `ubuntu-latest` runner 上实际通过：Lint、10 项 JVM 单元测试、签名 Release 构建、`apksigner`/`aapt2`/压缩包校验、Artifact 上传，并更新 [android-v1.0.0](https://github.com/windf1y/goread/releases/tag/android-v1.0.0) 发布页（含 `goread-android-v1.0.0.apk` 与 `.sha256`）。同一提交的 [Docker 冒烟运行](https://github.com/windf1y/goread/actions/runs/51252782423) 也通过了首次设置口令、会话 Cookie、二维码配对与上传/读取回归。
 
 ### 已知边界
 

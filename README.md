@@ -256,9 +256,9 @@ npm run test:e2e    # Playwright：17 个桌面与手机视口 E2E 测试（自�
 
 本仓库当前开发环境为 Windows + Node 24 + Chrome；Docker 镜像在 GitHub Actions 的 Ubuntu Linux runner 上验证，**没有真机 EMUI，也没有实际登录你的 2 核 2GB 服务器**：
 
-- **此前已在 GitHub Actions（Linux）验证的基线**：旧版本 Docker 构建与冒烟流程通过（不创建 `.env` 的 Compose 构建、healthcheck、静态资源、TXT 上传/解析/章节读取）。本次访问校验与 Android 改动**尚未在本次本地会话中于 GitHub runner 上执行**；工作流已加入，推送后需看 Actions 实际结果。
+- **本次 GitHub Actions（`ubuntu-latest`）实际通过**：提交 [`b03158a`](https://github.com/windf1y/goread/commit/b03158aaf762bfc36af7c338f2e3e548c86747bb) 的 [Android APK 运行](https://github.com/windf1y/goread/actions/runs/51252782568) 完成 `lintDebug`、10 项 JVM 单元测试、`assembleRelease`、签名/包信息校验、Artifact 上传，并更新 [android-v1.0.0 发布页](https://github.com/windf1y/goread/releases/tag/android-v1.0.0)；[Docker build, smoke test & publish 运行](https://github.com/windf1y/goread/actions/runs/51252782423) 在干净 runner 上构建并启动容器，首次设置口令、会话 Cookie、二维码认领/重放、上传 TXT 与章节读取的冒烟测试全部通过。
 - **本次本地已验证（Windows + Node 24 + Chrome + JDK 21 + Android SDK 35）**：`npm run typecheck`、`npm test`（40 项）、`npm run test:e2e`（17 项）、`npm run build`；Android 的 Lint、10 项 JVM 单元测试、Debug 与签名 Release APK 构建和签名/包信息校验。`deploy.sh` 等既有脚本未改动（继续沿用此前验证结果）。
-- **仍需确认**：GitHub runner 上 Android 工作流与更新后的 Docker 冒烟（含首次设置口令与二维码配对）的实际执行结果；真实 Android 手机（尤其无 GMS 的华为设备）上的相机扫码、系统文件选择器和 WebView 表现；2 核 2GB 主机上的实际运行表现；真实华为浏览器 PWA 安装/Wake Lock。当前环境没有 Android 模拟器/真机，原生界面未做设备截图级验证。
+- **仍需确认**：真实 Android 手机（尤其无 GMS 的华为设备）上的相机扫码、系统文件选择器和 WebView 表现；2 核 2GB 主机上的实际运行表现；真实华为浏览器 PWA 安装/Wake Lock。当前环境没有 Android 模拟器/真机，原生界面未做设备截图级验证。
 - 低内存策略基于本机解析基准测试与代码分析，部署文档给出了 swap 与保守参数。
 
 ## 使用与安全提醒
@@ -267,7 +267,7 @@ npm run test:e2e    # Playwright：17 个桌面与手机视口 E2E 测试（自�
 - 不要同时暴露反向代理后的地址和源站端口；用 `.env` 的 `GOREAD_PORT=127.0.0.1:8787` 或防火墙只允许本机回代访问。
 - **备份**：所有数据在 `goread-data` 卷（Docker）或 `DATA_DIR`。停机后备份整个卷 / 目录即可（SQLite 使用 WAL，最好通过 Docker 停服备份，命令见部署文档）。
 - **PWA 安装与屏幕常亮**：浏览器要求安全上下文，局域网 HTTP 基本阅读正常，但安装 PWA、Wake Lock 等功能通常需要 HTTPS（部署文档给 Caddy 自动 HTTPS 配置）。
-- **暂不包含**：多用户隔离 / 共享书库、PDF 文本搜索与批注、iOS 客户端、云端存储同步、EPUB 内嵌音频视频播放。Android App 是原生校验页 + WebView 外壳，已包含在仓库中；推送到 GitHub 后由 [Android APK 工作流](.github/workflows/android.yml) 构建与发布（本地构建结果见上文，真机尚未验证）。
+- **暂不包含**：多用户隔离 / 共享书库、PDF 文本搜索与批注、iOS 客户端、云端存储同步、EPUB 内嵌音频视频播放。Android App 是原生校验页 + WebView 外壳，已由 [Android APK 工作流](.github/workflows/android.yml) 构建并发布 [android-v1.0.0](https://github.com/windf1y/goread/releases/tag/android-v1.0.0)（真机仍待验证）。
 - **已知边界**：全书搜索只索引流式文本格式（TXT/EPUB/MOBI/FB2/HTML/MD，不含 PDF）；单次最多返回前 200 个命中章节并在界面提示输入更精确的关键词；EPUB 按 spine 文档切分章节；大文件解析会短暂阻塞单进程。
 
 ## 后续发布到 GitHub
