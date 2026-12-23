@@ -1,5 +1,5 @@
 /** Tiny, failure-tolerant helpers around localStorage. */
-import { isCacheableImageUrl, resolveCachedImage } from './mediaCache';
+import { clearMediaCache, isCacheableImageUrl, resolveCachedImage } from './mediaCache';
 import { restoreChapterMarkup } from '../reader/chapterMarkup';
 
 export function readLocalJson<T>(key: string, fallback: T, validate?: (value: unknown) => value is T): T {
@@ -28,6 +28,25 @@ export function removeLocalItem(key: string): void {
   } catch {
     // ignore
   }
+}
+
+/**
+ * Remove cached reading content when the owner logs out or the session ends.
+ * The stable browser/device identifier is kept so sync-device history stays
+ * meaningful; books, reading positions, notes caches and preferences are removed.
+ */
+export async function clearLocalReadingCache(): Promise<void> {
+  try {
+    const doomed: string[] = [];
+    for (let index = 0; index < localStorage.length; index += 1) {
+      const key = localStorage.key(index);
+      if (key && key.startsWith('goread.') && !key.startsWith('goread.device.')) doomed.push(key);
+    }
+    for (const key of doomed) localStorage.removeItem(key);
+  } catch {
+    // Storage can be unavailable in private contexts; nothing else to clear.
+  }
+  await clearMediaCache();
 }
 
 /**

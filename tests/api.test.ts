@@ -92,7 +92,7 @@ interface TestServer {
 
 async function startServer(): Promise<TestServer> {
   const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'goread-api-'));
-  const ctx = createApp({ dataDir, quiet: true, maxUploadMb: 30 });
+  const ctx = createApp({ dataDir, quiet: true, maxUploadMb: 30, auth: false });
   const server = await new Promise<http.Server>((resolve) => {
     const listener = ctx.app.listen(0, '127.0.0.1', () => resolve(listener));
   });
@@ -450,7 +450,7 @@ describe('Stored EPUB upgrades', () => {
     let server: http.Server | null = null;
 
     const start = async () => {
-      ctx = createApp({ dataDir, quiet: true, maxUploadMb: 30 });
+      ctx = createApp({ dataDir, quiet: true, maxUploadMb: 30, auth: false });
       await ctx.ready;
       const listener = await new Promise<http.Server>((resolve) => {
         const next = ctx!.app.listen(0, '127.0.0.1', () => resolve(next));

@@ -5,6 +5,7 @@
 仓库地址：<https://github.com/windf1y/goread>
 
 [![Docker build & smoke test](https://github.com/windf1y/goread/actions/workflows/docker.yml/badge.svg)](https://github.com/windf1y/goread/actions/workflows/docker.yml)
+[![Android APK](https://github.com/windf1y/goread/actions/workflows/android.yml/badge.svg)](https://github.com/windf1y/goread/actions/workflows/android.yml)
 
 ![灯下书架](docs/screenshots/library.jpg)
 
@@ -31,11 +32,19 @@
 
 ### 多端实时同步
 
-- Windows 浏览器与华为等手机浏览器打开同一服务器地址即可，无需注册或登录；每台设备自动生成独立 ID 和设备名。
+- Windows 浏览器与华为等手机浏览器打开同一服务器地址，完成一次访问校验即可进入；每台设备自动生成独立 ID 和设备名。
 - 基于 SSE（Server-Sent Events）实时广播：书库变化、阅读进度、书签、笔记、排版偏好即时同步；另一台设备翻页 / 跳章时，当前阅读器会自动跟随并提示。
 - 事件持久化到 SQLite：断线重连按 `Last-Event-ID` 重放遗漏事件；长时间断线后还会主动与服务器核对一次最新状态。
 - 阅读进度写入串行化并只保留最新待发位置，旧请求晚到也不会把进度“拉回去”；多端同时阅读时以服务器最后收到的更新为准。
 - 断网或服务暂时不可用时，修改保留在本地并重试，设置面板会显示同步状态。
+
+### 访问校验与 Android App
+
+- **访问校验不是账号系统**：没有用户名、注册、邮箱或用户列表，只有一道共享的校验口令（至少 8 位）。口令只以加盐 `scrypt` 哈希保存在服务端数据库里，不保存明文；首次部署或升级后第一次打开网页时设置口令，设置前所有数据接口返回 `401 SETUP_REQUIRED`。详见 [部署安全说明](docs/DEPLOYMENT.md#8-https-反向代理与安全可选)。
+- **手机快捷校验**：在已校验的网页端点击「手机校验」，生成 5 分钟有效、只能使用一次的二维码；Android App 扫码即可获得自己的会话，不用在手机小键盘上反复输入口令。也可以用相机扫码，或手动输入 12 位配对码。
+- **轻量 Android App**：原生访问校验页（口令 / 扫码 / 手动配对码）+ 通过校验后的 WebView 书房。书架、阅读进度、书签、笔记、排版和 SSE 实时同步全部复用网页端；安装包约 3.2 MB，支持 Android 8.0+。详见 **[Android 使用与构建说明](docs/ANDROID.md)**。
+- **GitHub 编译发布**：推送涉及 `android/**` 的改动到 `main` 后，[Android APK 工作流](.github/workflows/android.yml) 会运行 Android 单元测试与 Lint、构建并验证签名 Release APK，上传 Actions Artifact，并在 GitHub Releases 发布 `android-v<版本>`。也可在 Actions 手动触发。
+- **会话与退出**：网页端使用 `HttpOnly`、`SameSite=Lax` 的 Cookie（HTTPS 下带 `Secure`），App 令牌用 Android Keystore AES-GCM 加密保存。退出校验会撤销当前服务端会话并清理本机阅读缓存；各设备会话彼此独立。
 
 ### 笔记、足迹与 PWA
 
@@ -68,6 +77,8 @@ docker compose up -d --build
 ```
 
 如果当前用户没有 Docker 权限，在命令前加 `sudo`（即 `sudo docker compose up -d --build`）。首次构建需要下载基础镜像并运行 `npm ci` + 构建，耗时数分钟；在 2GB 小内存机器上请先看下面的低内存说明 / 先加 swap。
+
+启动后打开 `http://服务器IP:8787`，首次会进入「设置一个校验口令」页面：无需用户名或注册，设置一个至少 8 位的校验口令即可。已有书库不受升级影响。只建议在可信局域网临时设置 `GOREAD_AUTH=off` 关闭访问校验；公网访问请使用 HTTPS。
 
 > 这个「克隆后不创建 `.env` 直接 Docker Compose 启动」的路径已由 GitHub Actions 在干净的 Ubuntu Linux runner 上实际验证通过：构建镜像、容器健康检查、SPA 与 PDF.js 静态资源、TXT 上传解析、SQLite 写入与章节读取均通过。
 
@@ -153,6 +164,7 @@ npm run dev
 | `CLIENT_DIR` | `./dist/client` | 构建后的前端静态目录 |
 | `MAX_UPLOAD_MB` | `100` | 通用上传上限；默认主要约束 PDF 体积（其他格式另有固定上限，见下表） |
 | `TZ` | 容器内 `Asia/Shanghai` | 影响阅读统计的“今天”和日志时区；直接运行 Node 时同样遵循该环境变量 |
+| `GOREAD_AUTH` | `on` | 访问校验总开关。默认开启；仅可信局域网或自动化回归可显式设为 `off`，关闭后网页与 API 直接开放 |
 
 ### 上传大小与内存保护
 
@@ -201,9 +213,16 @@ npm run dev
 │  └─ parser/              TXT / EPUB / PDF / MOBI·AZW3 / FB2 / HTML / Markdown 解析
 ├─ shared/types.ts         前后端共享类型
 ├─ public/                 PWA 清单 / 图标 / Service Worker / PDF.js 运行时资源
+├─ android/                Android App（Kotlin + Gradle 8.9 + WebView；独立构建，不参与 npm build）
+│  ├─ app/src/main/        原生访问校验页、扫码、ApiClient、Keystore 令牌存储、WebView 容器
+│  ├─ app/src/test/        地址规范化、配对码、二维码载荷、Cookie 解析的 JVM 单元测试
+│  ├─ signing/             公开的侧载社区签名密钥（非机密）
+│  └─ gradle/wrapper/      Gradle 8.9 Wrapper
+├─ .github/workflows/      docker.yml（镜像构建/冒烟/发布）与 android.yml（APK 构建/测试/Release）
 ├─ tests/                  Vitest 单元与 API 集成测试；tests/e2e Playwright 端到端测试
 ├─ scripts/                图标生成、E2E 测试服务器等辅助脚本
 ├─ docs/DEPLOYMENT.md      从零部署与运维手册（中文）
+├─ docs/ANDROID.md         Android 使用、扫码校验、签名与构建说明
 ├─ Dockerfile / docker-compose.yml / deploy.sh / .env.example
 └─ playwright.config.ts / vitest.config.ts / tsup.config.ts / vite.config.ts
 ```
@@ -212,6 +231,7 @@ npm run dev
 
 - **前端**：React 19、React Router、TypeScript、Vite、lucide 图标；无重型 UI 框架，全部样式为手写 CSS。
 - **后端**：Node.js 24、Express 5、TypeScript（tsup 打包）；SQLite 使用 Node 内置 `node:sqlite`（WAL 模式），无需原生编译。
+- **访问校验**：单道共享口令（scrypt 哈希）→ 服务端随机会话令牌（数据库只存 SHA-256）；浏览器用 HttpOnly Cookie，App 用 Keystore 加密存储并通过 CookieManager 注入同一套会话。扫码配对另有 `auth_pairings` 一次性码表，过期与限速均由服务端控制。
 - **同步**：每个变更先写 SQLite 再发布 SSE 事件（`id/type/bookId/deviceId/payload/createdAt`）；客户端收到后更新本地状态并广播 `goread:sync` 事件给阅读器等子视图。事件保留最近约 3000 条用于重放。
 - **解析**：上传文件经 multer 写入临时目录 → 校验扩展名 / 大小 / 文件头 / SHA-256 → 各格式解析器产出元数据、章节 HTML 与正文、封面及资源文件 → 单事务写入 SQLite 并移动到最终文件路径；失败自动清理临时文件。
 - **存储**：`DATA_DIR` 下 `goread.db`、`files/`（原始文件）、`covers/`、`assets/`（EPUB/FB2/HTML/MD 内嵌图片）、`tmp/`。删除书籍会级联删除章节、书签、笔记、资源文件和磁盘文件；历史阅读时长按其统计日期保留。
@@ -220,32 +240,34 @@ npm run dev
 
 ```bash
 npm run typecheck   # 前端 + 服务端 + 测试 TypeScript 严格检查
-npm test            # Vitest：29 个单元 / API 集成测试
-npm run test:e2e    # Playwright：15 个桌面与手机视口 E2E 测试（自动先 npm run build）
+npm test            # Vitest：40 个单元 / API 集成测试
+npm run test:e2e    # Playwright：17 个桌面与手机视口 E2E 测试（自动先 npm run build）
 ```
 
-- **Vitest（29 项全部通过）**：除原有编码 / 解析 / API / SSE 覆盖外，新增按章字数加权的进度连续性断言、旧版浅色偏好的单次迁移、EPUB 行内脚注图标与跨文档脚注链接重写测试，以及旧 EPUB 章节自动重解析后资源可访问、进度 / 书签 / 笔记原样保留的测试。
-- **Playwright E2E（15 项全部通过，测试中真实启动生产构建与独立临时数据目录）**：
+- **Vitest（40 项全部通过）**：除原有编码 / 解析 / API / SSE 覆盖外，新增访问校验的 7 项集成测试（首次设置、口令哈希、Cookie 属性、会话独立性/撤销/过期、口令校验与配对码限速、二维码一次性认领/重放/过期/替换、HTTPS 代理下的 Secure Cookie、显式关闭校验）和 4 项配对辅助函数测试。
+- **Playwright E2E（17 项全部通过，测试中真实启动生产构建与独立临时数据目录）**：
   - 桌面 1440×960：8 格式上传与书架管理、TXT 全功能阅读（翻页、夜间模式、滚动、目录、搜索、书签、笔记、编辑、持久化、全局笔记页、回到原文）、双设备实时跟随、EPUB 脚注内链分页定位、保存请求乱序保护、PDF 渲染 / 翻页 / 缩放 / 跳页 / 书签、PDF 加载期间远端页码保护、FB2 / HTML / Markdown / MOBI 打开、排版偏好失败重试、全局笔记 / 足迹 / 设备管理、PWA 清单与 Service Worker 注册；新增出版社式行内「注」图标几何尺寸断言（按正文字号缩小、位于首行、段落仍首行缩进两端对齐、整段插图保持块级居中）、跨章节脚注往返与同文档脚注跳列、无 `goread-*` 标记的旧版已存章节仍能恢复行内小图标、断网时进度即时写入本地并重载恢复、联网后按字数加权补传、插图与封面二次打开零网络请求且由本地 Blob 渲染的断言。
   - 手机 390×844（触控 + 移动视口 + 2x DPR）：手机端上传、书架、阅读翻页、设置底部面板、笔记抽屉、返回详情、无横向溢出、EPUB 图片加载。
+  - 访问校验（2 项，独立启动默认开启校验的生产服务）：首次设置校验口令 → 网页校验 → 生成二维码（校验本机地址警告与「手机访问地址」改写）→ 以 Android App 的同一请求格式认领 → 弹窗轮询显示已连接 → 重复认领返回 410 → 退出后旧 Cookie 失效且本机阅读缓存清空 → 错误口令提示 → 正确口令重新进入；手机视口完成口令校验、访问校验面板与扫码弹窗宽度检查。
+- **Android 本地构建验证**：`lintDebug`、`testDebugUnitTest`（10 项）、`assembleDebug`、`assembleRelease` 通过，Release APK 通过 `apksigner verify`（v2/v3 签名）及 `aapt2 dump badging`（`com.goread.app`、`1.0.0`、minSdk 26）；Lint 为 0 error、1 warning（保留 minSdk 26 所需的自适应图标 `-v26` 目录）。
 - **额外手工验证**：在公版 EPUB2 / EPUB3 样例（*Pride and Prejudice*，Gutenberg）和真实 MOBI / AZW3 样例上运行过解析器兼容性检查。
 
 ### 验证范围说明
 
 本仓库当前开发环境为 Windows + Node 24 + Chrome；Docker 镜像在 GitHub Actions 的 Ubuntu Linux runner 上验证，**没有真机 EMUI，也没有实际登录你的 2 核 2GB 服务器**：
 
-- **已验证（GitHub Actions，Linux）**：不创建 `.env`，直接 `docker compose up -d --build` 成功；容器通过 Compose healthcheck 变为 `healthy`；真实 SPA 壳与哈希 JS 资源、PDF.js CMAP/WASM、manifest 均返回 200；通过生产容器上传 TXT，解析并以非 root `node` 用户写入 `/data` 命名卷，再读取章节成功。见 [Docker build & smoke test](https://github.com/windf1y/goread/actions/workflows/docker.yml)。
-- **本地已验证**：`deploy.sh` 通过 `bash -n`、52 项模拟行为测试和安装流程模拟测试；Dockerfile/Compose 通过 YAML 结构校验；本机 `npm start` 默认解析生产静态目录已通过 E2E 回归。
-- **仍需在目标机器确认**：目标 2 核 2GB 主机上的首次构建耗时、可用内存是否足够（建议先加 swap）；真实华为 EMUI 自带浏览器上的 PWA 安装与 Wake Lock 行为；`deploy.sh` 自动安装 Docker 的真实 Linux 发行版路径（脚本本身用 mock 覆盖，若服务器已有 Docker 则不需要该分支）。
+- **此前已在 GitHub Actions（Linux）验证的基线**：旧版本 Docker 构建与冒烟流程通过（不创建 `.env` 的 Compose 构建、healthcheck、静态资源、TXT 上传/解析/章节读取）。本次访问校验与 Android 改动**尚未在本次本地会话中于 GitHub runner 上执行**；工作流已加入，推送后需看 Actions 实际结果。
+- **本次本地已验证（Windows + Node 24 + Chrome + JDK 21 + Android SDK 35）**：`npm run typecheck`、`npm test`（40 项）、`npm run test:e2e`（17 项）、`npm run build`；Android 的 Lint、10 项 JVM 单元测试、Debug 与签名 Release APK 构建和签名/包信息校验。`deploy.sh` 等既有脚本未改动（继续沿用此前验证结果）。
+- **仍需确认**：GitHub runner 上 Android 工作流与更新后的 Docker 冒烟（含首次设置口令与二维码配对）的实际执行结果；真实 Android 手机（尤其无 GMS 的华为设备）上的相机扫码、系统文件选择器和 WebView 表现；2 核 2GB 主机上的实际运行表现；真实华为浏览器 PWA 安装/Wake Lock。当前环境没有 Android 模拟器/真机，原生界面未做设备截图级验证。
 - 低内存策略基于本机解析基准测试与代码分析，部署文档给出了 swap 与保守参数。
 
 ## 使用与安全提醒
 
-- **没有账号系统和权限控制**。这是为个人 / 家庭自用设计的私人阅读器，任何能访问服务地址的人都可以上传、删除书籍和查看笔记。请仅在可信局域网使用，或放在 VPN / HTTPS + Basic Auth（或 Cloudflare Access 等）之后；不要将 8787 端口直接裸奔在公网。
+- **没有账号系统，但默认有「访问校验」**。它是一道共享口令，不是多用户隔离：知道口令或出示有效会话的人都能访问同一份书库。公网部署仍建议加 HTTPS，并让 8787 只监听本机或置于 VPN / Cloudflare Access 之后。`GOREAD_AUTH=off` 会完全关闭校验，仅用于可信局域网。
 - 不要同时暴露反向代理后的地址和源站端口；用 `.env` 的 `GOREAD_PORT=127.0.0.1:8787` 或防火墙只允许本机回代访问。
 - **备份**：所有数据在 `goread-data` 卷（Docker）或 `DATA_DIR`。停机后备份整个卷 / 目录即可（SQLite 使用 WAL，最好通过 Docker 停服备份，命令见部署文档）。
 - **PWA 安装与屏幕常亮**：浏览器要求安全上下文，局域网 HTTP 基本阅读正常，但安装 PWA、Wake Lock 等功能通常需要 HTTPS（部署文档给 Caddy 自动 HTTPS 配置）。
-- **暂不包含**：多用户隔离 / 共享书库、PDF 文本搜索与批注、手机原生 App、云端存储同步、EPUB 内嵌音频视频播放。
+- **暂不包含**：多用户隔离 / 共享书库、PDF 文本搜索与批注、iOS 客户端、云端存储同步、EPUB 内嵌音频视频播放。Android App 是原生校验页 + WebView 外壳，已包含在仓库中；推送到 GitHub 后由 [Android APK 工作流](.github/workflows/android.yml) 构建与发布（本地构建结果见上文，真机尚未验证）。
 - **已知边界**：全书搜索只索引流式文本格式（TXT/EPUB/MOBI/FB2/HTML/MD，不含 PDF）；单次最多返回前 200 个命中章节并在界面提示输入更精确的关键词；EPUB 按 spine 文档切分章节；大文件解析会短暂阻塞单进程。
 
 ## 后续发布到 GitHub
@@ -259,4 +281,4 @@ git pull --ff-only
 docker compose up -d --build
 ```
 
-数据保存在命名卷 `goread-data`，重建容器不会丢书。推送新的提交后，GitHub Actions 的 **Docker build & smoke test** 流程会在干净 Linux runner 上实际执行 `docker compose up -d --build`、等待健康检查并做上传 / 读取冒烟测试（见 `.github/workflows/docker.yml`）。
+数据保存在命名卷 `goread-data`，重建容器不会丢书。推送新的提交后，GitHub Actions 的 **Docker build & smoke test** 流程会在干净 Linux runner 上实际执行 `docker compose up -d --build`、等待健康检查，并验证首次设置校验口令、Cookie 会话与一次性二维码配对（见 `.github/workflows/docker.yml`）。涉及 `android/**` 的推送还会触发 **Android APK** 流程，测试、Lint、构建并校验签名 APK，上传 Artifact 并在 Release 发布 APK（见 `.github/workflows/android.yml` 与 [docs/ANDROID.md](docs/ANDROID.md)）。

@@ -33,6 +33,9 @@ services:
       MAX_UPLOAD_MB: ${MAX_UPLOAD_MB:-100}
       # 影响阅读统计的“今天”和应用日志时间；compose 会自动读取项目目录下的 .env
       TZ: ${TZ:-Asia/Shanghai}
+      # 内置访问校验（一道共享校验口令，无账号体系）。默认 on，首次打开网页时设置口令；
+      # 仅可信局域网/自动化回归可设 off，关闭后数据接口直接开放。
+      GOREAD_AUTH: ${GOREAD_AUTH:-on}
 
     volumes:
       # 所有数据都在这个命名卷里：goread.db（+ WAL/SHM）、files/、covers/、assets/、tmp/

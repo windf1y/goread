@@ -1,0 +1,465 @@
+<?xml version="1.0" encoding="utf-8"?>
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent">
+
+    <FrameLayout
+        android:id="@+id/webPane"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone">
+
+        <WebView
+            android:id="@+id/webView"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="@color/bg" />
+
+        <LinearLayout
+            android:id="@+id/webLoading"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="@color/bg"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:visibility="gone">
+
+            <ProgressBar
+                android:layout_width="32dp"
+                android:layout_height="32dp"
+                android:indeterminateTint="@color/accent" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:text="@string/web_loading"
+                android:textColor="@color/muted"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/webError"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="@color/bg"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:paddingStart="28dp"
+            android:paddingEnd="28dp"
+            android:visibility="gone">
+
+            <com.goread.app.MaxWidthLinearLayout
+                android:id="@+id/webErrorContent"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_horizontal"
+                android:orientation="vertical">
+
+                <ImageView
+                    android:layout_width="66dp"
+                    android:layout_height="66dp"
+                    android:contentDescription="@string/logo_content_description"
+                    android:src="@drawable/logo_mark" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="18dp"
+                    android:fontFamily="serif"
+                    android:gravity="center"
+                    android:text="@string/web_error_title"
+                    android:textColor="@color/ink"
+                    android:textSize="25sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/webErrorDetail"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="9dp"
+                    android:gravity="center"
+                    android:lineSpacingExtra="3dp"
+                    android:text="@string/web_error_subtitle"
+                    android:textColor="@color/muted"
+                    android:textSize="13sp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="22dp"
+                    android:orientation="horizontal">
+
+                    <Button
+                        android:id="@+id/webRetryButton"
+                        style="@style/GoReadButton"
+                        android:layout_width="0dp"
+                        android:layout_height="48dp"
+                        android:layout_weight="1"
+                        android:text="@string/retry" />
+
+                    <Button
+                        android:id="@+id/webSwitchButton"
+                        style="@style/GoReadButton.Secondary"
+                        android:layout_width="0dp"
+                        android:layout_height="48dp"
+                        android:layout_marginStart="10dp"
+                        android:layout_weight="1"
+                        android:text="@string/switch_account_or_server" />
+                </LinearLayout>
+            </com.goread.app.MaxWidthLinearLayout>
+        </LinearLayout>
+    </FrameLayout>
+
+    <ScrollView
+        android:id="@+id/loginScroll"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/bg_auth"
+        android:clipToPadding="false"
+        android:fillViewport="true"
+        android:overScrollMode="never"
+        android:scrollbars="none">
+
+        <com.goread.app.MaxWidthLinearLayout
+            android:id="@+id/authContent"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_gravity="center_horizontal"
+            android:gravity="center_horizontal"
+            android:orientation="vertical"
+            android:paddingStart="24dp"
+            android:paddingTop="22dp"
+            android:paddingEnd="24dp"
+            android:paddingBottom="28dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_horizontal"
+                android:orientation="vertical">
+
+                <ImageView
+                    android:layout_width="64dp"
+                    android:layout_height="64dp"
+                    android:contentDescription="@string/logo_content_description"
+                    android:src="@drawable/logo_mark" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:fontFamily="serif"
+                    android:includeFontPadding="false"
+                    android:letterSpacing="0.1"
+                    android:text="@string/app_name"
+                    android:textColor="@color/ink"
+                    android:textSize="29sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="7dp"
+                    android:fontFamily="sans-serif-medium"
+                    android:includeFontPadding="false"
+                    android:letterSpacing="0.23"
+                    android:text="@string/brand_kicker"
+                    android:textColor="@color/muted_light"
+                    android:textSize="11sp" />
+            </LinearLayout>
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="17dp"
+                android:fontFamily="serif"
+                android:gravity="center"
+                android:includeFontPadding="false"
+                android:text="@string/auth_title"
+                android:textColor="#FFF7F0E4"
+                android:textSize="25sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="7dp"
+                android:gravity="center"
+                android:lineSpacingExtra="3dp"
+                android:text="@string/auth_subtitle"
+                android:textColor="@color/muted"
+                android:textSize="12sp" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="19dp"
+                android:background="@drawable/bg_card"
+                android:orientation="vertical"
+                android:padding="18dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_tab_group"
+                    android:orientation="horizontal"
+                    android:padding="4dp">
+
+                    <TextView
+                        android:id="@+id/tabPassphrase"
+                        style="@style/GoReadTab"
+                        android:text="@string/tab_passphrase" />
+
+                    <TextView
+                        android:id="@+id/tabScan"
+                        style="@style/GoReadTab"
+                        android:text="@string/tab_scan" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/passphrasePanel"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:paddingTop="16dp">
+
+                    <TextView
+                        style="@style/GoReadLabel"
+                        android:text="@string/server_label" />
+
+                    <EditText
+                        android:id="@+id/serverUrl"
+                        style="@style/GoReadInput"
+                        android:layout_marginTop="6dp"
+                        android:hint="@string/server_hint"
+                        android:imeOptions="actionNext"
+                        android:importantForAutofill="no"
+                        android:inputType="textUri"
+                        android:maxLength="300"
+                        android:nextFocusForward="@+id/passphraseInput" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="5dp"
+                        android:lineSpacingExtra="2dp"
+                        android:text="@string/server_helper"
+                        android:textColor="@color/muted_light"
+                        android:textSize="11sp" />
+
+                    <TextView
+                        style="@style/GoReadLabel"
+                        android:layout_marginTop="12dp"
+                        android:text="@string/passphrase_label" />
+
+                    <FrameLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="6dp">
+
+                        <EditText
+                            android:id="@+id/passphraseInput"
+                            style="@style/GoReadInput"
+                            android:autofillHints="password"
+                            android:hint="@string/passphrase_hint"
+                            android:imeOptions="actionDone"
+                            android:importantForAutofill="yes"
+                            android:inputType="textPassword"
+                            android:maxLength="128"
+                            android:paddingStart="14dp"
+                            android:paddingEnd="56dp" />
+
+                        <TextView
+                            android:id="@+id/passphraseToggle"
+                            android:layout_width="52dp"
+                            android:layout_height="48dp"
+                            android:layout_gravity="end|center_vertical"
+                            android:background="?attr/selectableItemBackgroundBorderless"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:fontFamily="sans-serif-medium"
+                            android:gravity="center"
+                            android:text="@string/show_password"
+                            android:textColor="@color/accent"
+                            android:textSize="12sp" />
+                    </FrameLayout>
+
+                    <Button
+                        android:id="@+id/verifyButton"
+                        style="@style/GoReadButton"
+                        android:layout_marginTop="16dp"
+                        android:text="@string/verify_button" />
+
+                    <TextView
+                        android:id="@+id/openBrowserLink"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="9dp"
+                        android:background="?attr/selectableItemBackgroundBorderless"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:padding="7dp"
+                        android:text="@string/open_web_setup_link"
+                        android:textColor="@color/accent_deep"
+                        android:textSize="12sp"
+                        android:visibility="gone" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/scanPanel"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:paddingTop="16dp"
+                    android:visibility="gone">
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:lineSpacingExtra="3dp"
+                        android:text="@string/scan_help"
+                        android:textColor="@color/muted"
+                        android:textSize="12sp" />
+
+                    <Button
+                        android:id="@+id/scanButton"
+                        style="@style/GoReadButton"
+                        android:layout_marginTop="13dp"
+                        android:drawableStart="@drawable/ic_qr_scan"
+                        android:drawablePadding="8dp"
+                        android:text="@string/scan_button" />
+
+                    <LinearLayout
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="14dp"
+                        android:gravity="center_vertical"
+                        android:orientation="horizontal">
+
+                        <View
+                            android:layout_width="0dp"
+                            android:layout_height="1dp"
+                            android:layout_weight="1"
+                            android:background="@color/line" />
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginStart="9dp"
+                            android:layout_marginEnd="9dp"
+                            android:text="@string/pair_divider"
+                            android:textColor="@color/muted_light"
+                            android:textSize="11sp" />
+
+                        <View
+                            android:layout_width="0dp"
+                            android:layout_height="1dp"
+                            android:layout_weight="1"
+                            android:background="@color/line" />
+                    </LinearLayout>
+
+                    <TextView
+                        style="@style/GoReadLabel"
+                        android:layout_marginTop="13dp"
+                        android:text="@string/server_label" />
+
+                    <EditText
+                        android:id="@+id/pairServerUrl"
+                        style="@style/GoReadInput"
+                        android:layout_marginTop="6dp"
+                        android:hint="@string/server_hint"
+                        android:imeOptions="actionNext"
+                        android:importantForAutofill="no"
+                        android:inputType="textUri"
+                        android:maxLength="300"
+                        android:nextFocusForward="@+id/pairCodeInput" />
+
+                    <TextView
+                        style="@style/GoReadLabel"
+                        android:layout_marginTop="12dp"
+                        android:text="@string/pair_code_label" />
+
+                    <EditText
+                        android:id="@+id/pairCodeInput"
+                        style="@style/GoReadInput"
+                        android:layout_marginTop="6dp"
+                        android:fontFamily="monospace"
+                        android:hint="@string/pair_code_hint"
+                        android:imeOptions="actionDone"
+                        android:importantForAutofill="no"
+                        android:inputType="textCapCharacters|textNoSuggestions"
+                        android:letterSpacing="0.06"
+                        android:maxLength="14" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="5dp"
+                        android:lineSpacingExtra="2dp"
+                        android:text="@string/pair_code_help"
+                        android:textColor="@color/muted_light"
+                        android:textSize="11sp" />
+
+                    <Button
+                        android:id="@+id/pairButton"
+                        style="@style/GoReadButton.Secondary"
+                        android:layout_marginTop="14dp"
+                        android:text="@string/pair_button" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/loginError"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:background="@drawable/bg_error"
+                    android:lineSpacingExtra="2dp"
+                    android:padding="10dp"
+                    android:textColor="@color/danger"
+                    android:textSize="12sp"
+                    android:visibility="gone" />
+            </LinearLayout>
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:gravity="center"
+                android:lineSpacingExtra="2dp"
+                android:text="@string/auth_footnote"
+                android:textColor="@color/muted_light"
+                android:textSize="11sp" />
+        </com.goread.app.MaxWidthLinearLayout>
+    </ScrollView>
+
+    <LinearLayout
+        android:id="@+id/busyOverlay"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@color/busy_scrim"
+        android:clickable="true"
+        android:elevation="24dp"
+        android:focusable="true"
+        android:gravity="center"
+        android:orientation="vertical"
+        android:visibility="gone">
+
+        <ProgressBar
+            android:layout_width="34dp"
+            android:layout_height="34dp"
+            android:indeterminateTint="@color/accent" />
+
+        <TextView
+            android:id="@+id/busyText"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="13dp"
+            android:text="@string/verifying_busy"
+            android:textColor="@color/ink_soft"
+            android:textSize="13sp" />
+    </LinearLayout>
+
+</FrameLayout>

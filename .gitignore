@@ -13,4 +13,6 @@ test-results/
 Thumbs.db
 dev-data/
 artifacts/
-
+.tmp/
+.tmp-cache/
+.npm-cache/

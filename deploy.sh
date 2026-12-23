@@ -455,9 +455,10 @@ print_summary() {
   printf '  更新部署：  ./deploy.sh    # 更新代码后重新运行，自动重建镜像；数据保留\n'
   printf '  数据备份：  见 docs/DEPLOYMENT.md 的“数据备份、恢复与迁移”\n'
 
-  printf '\n%s安全提醒%s：灯下默认没有账号和登录鉴权，请只在可信局域网内使用，不要直接暴露到公网；\n' "$C_YELLOW" "$C_RESET"
+  printf '  访问校验：  首次打开网页需设置校验口令（无账号）；Android App 可在网页端「手机校验」扫码校验\n'
+  printf '\n%s安全提醒%s：灯下默认开启访问校验，但它是共享口令而非多用户隔离；请勿将 8787 直接暴露到公网。\n' "$C_YELLOW" "$C_RESET"
   printf '          如需公网 / HTTPS 访问（PWA 安装、屏幕常亮也依赖 HTTPS），请先阅读 docs/DEPLOYMENT.md 的\n'
-  printf '          “HTTPS 反向代理与安全”章节，为服务加上 HTTPS 和访问控制。\n'
+  printf '          “HTTPS 反向代理与安全”章节，为服务加上 HTTPS（可选再叠加反代访问控制）。\n'
   printf '\n更多说明见 docs/DEPLOYMENT.md\n'
 }
 

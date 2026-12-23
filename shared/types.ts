@@ -184,6 +184,38 @@ export interface ApiErrorBody {
   bookId?: string;
 }
 
+/** Public view of the optional access-verification gate. Never includes secrets. */
+export interface AuthStatus {
+  /** False only when the operator explicitly started the server with GOREAD_AUTH=off. */
+  authEnabled: boolean;
+  /** Whether an access passphrase has been set up. */
+  configured: boolean;
+  authenticated: boolean;
+  setupRequired: boolean;
+}
+
+export interface PairingCodeInfo {
+  code: string;
+  expiresAt: string;
+  ttlSeconds: number;
+}
+
+export interface PairingStatus {
+  code: string;
+  expiresAt: string;
+  used: boolean;
+  expired: boolean;
+  deviceName?: string;
+  usedAt?: string;
+}
+
+/** Payload returned to the native app for a claimed pairing code. */
+export interface PairingClaimResult {
+  token: string;
+  expiresAt: string;
+  authEnabled: true;
+}
+
 export const FORMAT_LABELS: Record<BookFormat, string> = {
   epub: 'EPUB',
   txt: 'TXT',

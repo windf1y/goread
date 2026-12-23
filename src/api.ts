@@ -1,4 +1,5 @@
 import type {
+  AuthStatus,
   Book,
   BookDetail,
   Bookmark,
@@ -6,6 +7,8 @@ import type {
   Device,
   LibraryStats,
   Note,
+  PairingCodeInfo,
+  PairingStatus,
   Preferences,
   ProgressPayload,
   SearchResponse,
@@ -126,7 +129,13 @@ export async function apiRequest<T>(path: string, options: RequestInit = {}): Pr
   } catch {
     throw new ApiError(0, 'NETWORK_ERROR', '无法连接到服务器，请检查网络或确认服务正在运行。');
   }
-  if (!response.ok) throw await parseError(response);
+  if (!response.ok) {
+    const error = await parseError(response);
+    if (response.status === 401 && (error.code === 'AUTH_REQUIRED' || error.code === 'SETUP_REQUIRED')) {
+      window.dispatchEvent(new CustomEvent('goread:auth-required', { detail: { code: error.code } }));
+    }
+    throw error;
+  }
   if (response.status === 204) return undefined as T;
   try {
     return (await response.json()) as T;
@@ -172,14 +181,16 @@ export function uploadBook(
       if (xhr.status >= 200 && xhr.status < 300 && body.book) {
         resolve({ book: body.book });
       } else {
-        reject(
-          new ApiError(
-            xhr.status,
-            body.error || 'UPLOAD_FAILED',
-            body.message || (xhr.status === 0 ? '上传失败，请检查网络连接。' : '上传失败，请稍后重试。'),
-            body.bookId,
-          ),
+        const error = new ApiError(
+          xhr.status,
+          body.error || 'UPLOAD_FAILED',
+          body.message || (xhr.status === 0 ? '上传失败，请检查网络连接。' : '上传失败，请稍后重试。'),
+          body.bookId,
         );
+        if (xhr.status === 401 && (error.code === 'AUTH_REQUIRED' || error.code === 'SETUP_REQUIRED')) {
+          window.dispatchEvent(new CustomEvent('goread:auth-required', { detail: { code: error.code } }));
+        }
+        reject(error);
       }
     };
     const form = new FormData();
@@ -262,6 +273,49 @@ export const api = {
     apiRequest<{ stats: LibraryStats; range: { from: string; to: string; today: string } }>(
       `/api/stats?from=${from}&to=${to}&today=${today}`,
     ),
+};
+
+/**
+ * Auth endpoints deliberately bypass apiRequest's global "session expired"
+ * event: a wrong password must not look like a lost session. They still send
+ * the stable per-browser device headers.
+ */
+async function authApiRequest<T>(path: string, options: RequestInit = {}): Promise<T> {
+  const headers = new Headers(options.headers);
+  for (const [key, value] of Object.entries(deviceHeaders())) {
+    if (!headers.has(key)) headers.set(key, value);
+  }
+  if (options.body && !headers.has('Content-Type')) headers.set('Content-Type', 'application/json');
+  let response: Response;
+  try {
+    response = await fetch(path, { ...options, headers, credentials: 'same-origin' });
+  } catch {
+    throw new ApiError(0, 'NETWORK_ERROR', '无法连接到服务器，请检查网络或确认服务正在运行。');
+  }
+  if (!response.ok) throw await parseError(response);
+  try {
+    return (await response.json()) as T;
+  } catch {
+    throw new ApiError(response.status, 'INVALID_RESPONSE', '服务器返回了无法识别的内容。');
+  }
+}
+
+export const authApi = {
+  status: () => authApiRequest<AuthStatus>('/api/auth/status'),
+  setup: (passphrase: string) =>
+    authApiRequest<{ ok: true; authEnabled: true }>('/api/auth/setup', {
+      method: 'POST',
+      body: JSON.stringify({ password: passphrase }),
+    }),
+  verify: (passphrase: string) =>
+    authApiRequest<{ ok: true; authEnabled: boolean }>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ password: passphrase }),
+    }),
+  logout: () => authApiRequest<{ ok: boolean }>('/api/auth/logout', { method: 'POST' }),
+  createPairing: () => authApiRequest<PairingCodeInfo>('/api/auth/pair', { method: 'POST' }),
+  pairingStatus: (code: string) =>
+    authApiRequest<PairingStatus>(`/api/auth/pair/${encodeURIComponent(code)}`),
 };
 
 export function subscribeSync(handlers: {

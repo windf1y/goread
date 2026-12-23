@@ -74,16 +74,66 @@ jobs:
           [ "$manifest_code" = "200" ] || fail "manifest status $manifest_code"
           echo "Root HTML, PDF.js CMAP and manifest are all served correctly."
 
+      - name: Verify first-run passphrase gate and QR pairing
+        run: |
+          set -euo pipefail
+          fail() { echo "::error::$1"; exit 1; }
+
+          # Fresh deployment: data routes are closed until the operator sets the
+          # shared access passphrase. There is no username/account record.
+          status=$(curl -fsS http://127.0.0.1:8787/api/auth/status) || fail "auth status failed"
+          echo "initial auth status: $status"
+          node -e "const s=JSON.parse(process.argv[1]); if(!(s.authEnabled===true && s.configured===false && s.setupRequired===true && s.user===undefined)) process.exit(1)" "$status" || fail "initial auth status unexpected"
+          code=$(curl -sS -o /tmp/books-before.json -w '%{http_code}' -H 'X-Device-Id: ci-gate-device-01' http://127.0.0.1:8787/api/books)
+          [ "$code" = "401" ] || fail "unconfigured data route returned $code"
+          grep -q 'SETUP_REQUIRED' /tmp/books-before.json || fail "missing SETUP_REQUIRED"
+
+          setup_code=$(curl -sS -D /tmp/setup.headers -c /tmp/goread.cookies \
+            -H 'Content-Type: application/json' \
+            -d '{"password":"ci-smoke-passphrase-42"}' \
+            -o /tmp/setup.json -w '%{http_code}' \
+            http://127.0.0.1:8787/api/auth/setup)
+          [ "$setup_code" = "201" ] || { cat /tmp/setup.json; fail "passphrase setup returned $setup_code"; }
+          grep -qi '^set-cookie:.*goread_session=' /tmp/setup.headers || fail "setup did not set session cookie"
+          grep -qi '^set-cookie:.*HttpOnly' /tmp/setup.headers || fail "session cookie is not HttpOnly"
+          grep -qi '^set-cookie:.*SameSite=Lax' /tmp/setup.headers || fail "session cookie is not SameSite=Lax"
+
+          code=$(curl -sS -o /dev/null -w '%{http_code}' http://127.0.0.1:8787/api/books)
+          [ "$code" = "401" ] || fail "configured data route without session returned $code"
+          curl -fsS -b /tmp/goread.cookies http://127.0.0.1:8787/api/books > /dev/null || fail "web session cannot read books"
+
+          # Mint a one-time QR code in the verified web session and redeem it the
+          # same way the Android app does. The resulting token must open the API.
+          curl -fsS -b /tmp/goread.cookies -X POST http://127.0.0.1:8787/api/auth/pair -o /tmp/pair.json || fail "pair create failed"
+          pair_code=$(node -e "const p=require('/tmp/pair.json'); if(!/^[2-9A-HJ-NP-Z]{4}(-[2-9A-HJ-NP-Z]{4}){2}$/.test(p.code)) process.exit(1); console.log(p.code)")
+          echo "pairing code created: $pair_code"
+          claim_code=$(curl -sS -D /tmp/claim.headers -H 'Content-Type: application/json' \
+            -d "{\"code\":\"$pair_code\",\"deviceName\":\"CI Android\"}" \
+            -o /tmp/claim.json -w '%{http_code}' \
+            http://127.0.0.1:8787/api/auth/pair/claim)
+          [ "$claim_code" = "200" ] || { cat /tmp/claim.json; fail "pair claim returned $claim_code"; }
+          node -e "const c=require('/tmp/claim.json'); if(c.authEnabled!==true || !/^[A-Za-z0-9_-]{32,}$/.test(c.token || '') || c.user!==undefined) process.exit(1)" || fail "invalid pair claim response"
+          node -e "const c=require('/tmp/claim.json'); process.stdout.write(c.token)" > /tmp/goread-token
+          curl -fsS -H "Cookie: goread_session=$(cat /tmp/goread-token)" http://127.0.0.1:8787/api/books > /dev/null || fail "paired Android session cannot read books"
+          replay_code=$(curl -sS -o /dev/null -w '%{http_code}' -H 'Content-Type: application/json' \
+            -d "{\"code\":\"$pair_code\",\"deviceName\":\"Replay\"}" \
+            http://127.0.0.1:8787/api/auth/pair/claim)
+          [ "$replay_code" = "410" ] || fail "replayed QR code returned $replay_code"
+          echo "Passphrase setup, cookie session and one-time QR pairing all work."
+
       - name: Upload TXT and read chapter through API
         run: |
           set -euo pipefail
           fail() { echo "::error::$1"; exit 1; }
           # Upload a real (tiny) TXT through the production container. This exercises
           # multipart upload, the TXT parser, SQLite writes on the /data volume and
-          # chapter reads as the non-root `node` user.
+          # chapter reads as the non-root `node` user, using the app session created
+          # by redeeming the QR code in the previous step.
+          app_cookie="Cookie: goread_session=$(cat /tmp/goread-token)"
           printf '第一章 测试章节\n容器里的灯下运行正常，灯塔已经亮了。\n' > /tmp/smoke.txt
           printf '\n第二章 第二天\n这是一次来自 GitHub Actions 的上传验证。\n' >> /tmp/smoke.txt
           response=$(curl -fsS -X POST \
+            -H "$app_cookie" \
             -H "X-Device-Id: ci-smoke-device-01" \
             -H "X-Device-Name: CI%20Smoke" \
             -F "file=@/tmp/smoke.txt;filename=smoke.txt;type=text/plain" \
@@ -91,7 +141,7 @@ jobs:
           echo "upload response: ${response:0:400}"
           book_id=$(printf '%s' "$response" | node -e "let s='';process.stdin.on('data',d=>s+=d).on('end',()=>{const j=JSON.parse(s);if(!j.book||!j.book.id)process.exit(1);console.log(j.book.id)})") || fail "upload response did not include a book id"
           echo "uploaded book id: $book_id"
-          curl -fsS -H "X-Device-Id: ci-smoke-device-01" -H "X-Device-Name: CI%20Smoke" \
+          curl -fsS -H "$app_cookie" -H "X-Device-Id: ci-smoke-device-01" -H "X-Device-Name: CI%20Smoke" \
             "http://127.0.0.1:8787/api/books/$book_id/chapters/0" -o /tmp/chapter.json || fail "chapter request failed"
           grep -q '容器里的灯下运行正常' /tmp/chapter.json || fail "chapter JSON does not contain the uploaded text"
           echo "Uploaded TXT, parsed it in the container, persisted it, and read chapter 0 successfully."

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="bg">#FF0D1015</color>
+    <color name="surface">#FF171C24</color>
+    <color name="surface_2">#FF1F2631</color>
+    <color name="ink">#FFECE5D8</color>
+    <color name="ink_soft">#FFC6BEB1</color>
+    <color name="muted">#FF8F949E</color>
+    <color name="muted_light">#FF677180</color>
+    <color name="accent">#FFDFA36B</color>
+    <color name="accent_deep">#FFF2C38E</color>
+    <color name="danger">#FFF08C84</color>
+    <color name="danger_soft">#22F08C84</color>
+    <color name="line">#18FFFFFF</color>
+    <color name="card_stroke">#28FFFFFF</color>
+    <color name="input_bg">#FF0E141B</color>
+    <color name="input_bg_focus">#FF10161E</color>
+    <color name="input_stroke">#24FFFFFF</color>
+    <color name="input_stroke_focus">#B3DFA36B</color>
+    <color name="input_hint">#FF626C7A</color>
+    <color name="button_primary_text">#FF1B140D</color>
+    <color name="button_primary_start">#FFECB681</color>
+    <color name="button_primary_end">#FFD99A61</color>
+    <color name="tab_group_bg">#FF0E131A</color>
+    <color name="tab_selected_bg">#2EDFA36B</color>
+    <color name="icon_bg">#FF1C222B</color>
+    <color name="busy_scrim">#D90D1015</color>
+</resources>

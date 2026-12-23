@@ -15,11 +15,19 @@ const clientDir = process.env.CLIENT_DIR || path.join(projectRoot, 'dist', 'clie
 const dataDir = process.env.DATA_DIR || path.join(projectRoot, 'data');
 const port = Number(process.env.PORT || 8787);
 const host = process.env.HOST || '0.0.0.0';
+// Access verification is enabled by default. GOREAD_AUTH=off is an explicit
+// escape hatch for a trusted LAN or automated tests; it must never be an
+// implicit default, otherwise the native app's verification/QR flow would have
+// no gate to verify against.
+const authEnabled = !['off', '0', 'false', 'disabled'].includes(
+  String(process.env.GOREAD_AUTH ?? '').trim().toLowerCase(),
+);
 
 const context = createApp({
   dataDir,
   clientDir,
   maxUploadMb: process.env.MAX_UPLOAD_MB ? Number(process.env.MAX_UPLOAD_MB) : 100,
+  auth: authEnabled,
 });
 
 // Let one-time chapter migrations finish before announcing the port as ready.
@@ -30,6 +38,11 @@ const server = context.app.listen(port, host, () => {
   console.log(`  ➜ 本机访问:   http://localhost:${port}`);
   console.log(`  ➜ 数据目录:   ${path.resolve(dataDir)}`);
   console.log(`  ➜ 局域网访问: http://<本机局域网 IP>:${port}\n`);
+  if (authEnabled) {
+    console.log('  ➜ 访问校验:   已开启（首次访问网页端需设置校验口令）\n');
+  } else {
+    console.log('  ➜ 访问校验:   已关闭（GOREAD_AUTH=off，仅建议在可信局域网使用）\n');
+  }
 });
 
 let closing = false;

@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <!-- Simplified white lamp + open book silhouette for Android 13 themed icons. -->
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M54,25a8,8 0,1 0,0.01 0z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M26,44c10,-4 19,-3 28,2v25c-9,-5 -18,-6 -28,-2zM82,44c-10,-4 -19,-3 -28,2v25c9,-5 18,-6 28,-2z" />
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="2.4"
+        android:strokeLineCap="round"
+        android:pathData="M54,46v25" />
+</vector>

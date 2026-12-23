@@ -7,13 +7,34 @@ import multer from 'multer';
 import {
   BOOK_FORMATS,
   DEFAULT_PREFERENCES,
+  type AuthStatus,
   type BookFormat,
   type Note,
+  type PairingCodeInfo,
+  type PairingStatus,
   type Preferences,
   type ReadingStatus,
   type SyncEventType,
 } from '../shared/types';
-import { Store, type BookRow, type BookUpdateFields } from './db';
+import {
+  compactPairingCode,
+  FailureLimiter,
+  generatePairingCode,
+  generateSessionToken,
+  hashPassword,
+  LOGIN_LIMIT_PER_IP,
+  LOGIN_WINDOW_MS,
+  normalizePairingCode,
+  PAIR_CLAIM_LIMIT_PER_IP,
+  PAIRING_TTL_MS,
+  parseSessionCookie,
+  SESSION_COOKIE,
+  SESSION_MAX_AGE_MS,
+  sha256Hex,
+  validatePassword,
+  verifyPassword,
+} from './auth';
+import { Store, type AuthSessionRecord, type BookRow, type BookUpdateFields } from './db';
 import { assetMimeForFile } from './parser/assets';
 import { EPUB_CONTENT_REVISION } from './parser/epub';
 import { parseBookFile, ParserError, validateFormatForFile } from './parser/index';
@@ -32,6 +53,14 @@ export interface AppOptions {
   clientDir?: string | null;
   maxUploadMb?: number;
   quiet?: boolean;
+  /**
+   * Account protection is on by default. Only an operator explicitly opting
+   * into trusted-LAN open mode should pass false (GOREAD_AUTH=off).
+   */
+  auth?: boolean;
+  /** Internal hooks used by auth tests; production uses the defaults. */
+  authSessionTtlMs?: number;
+  authPairingTtlMs?: number;
 }
 
 export interface AppContext {
@@ -144,9 +173,17 @@ export function createApp(options: AppOptions): AppContext {
     // operators can raise it with MAX_UPLOAD_MB when they have more headroom.
     maxUploadMb: options.maxUploadMb ?? 100,
     quiet: options.quiet ?? false,
+    auth: options.auth ?? true,
+    authSessionTtlMs: options.authSessionTtlMs ?? SESSION_MAX_AGE_MS,
+    authPairingTtlMs: options.authPairingTtlMs ?? PAIRING_TTL_MS,
   };
   const store = new Store(resolved.dataDir);
   const sync = new SyncHub(store);
+  const authEnabled = resolved.auth;
+  const loginIpLimiter = new FailureLimiter(LOGIN_LIMIT_PER_IP, LOGIN_WINDOW_MS);
+  const pairClaimLimiter = new FailureLimiter(PAIR_CLAIM_LIMIT_PER_IP, LOGIN_WINDOW_MS);
+  // Remove expired sessions / old pairing rows at boot; no unbounded growth.
+  store.pruneAuth(new Date().toISOString(), new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString());
   const app = express();
   const ready = repairLegacyEpubChapters(store, resolved.quiet ? undefined : console)
     .then(() => undefined)
@@ -222,6 +259,232 @@ export function createApp(options: AppOptions): AppContext {
   const deviceId = (req: Request): string | null =>
     ((req as Request & { deviceId?: string }).deviceId as string | null | undefined) ?? null;
 
+  // Authentication helpers -------------------------------------------------------
+
+  function requestIsHttps(req: Request): boolean {
+    if (req.secure) return true;
+    return (req.header('x-forwarded-proto') ?? '').split(',')[0]?.trim().toLowerCase() === 'https';
+  }
+
+  function sessionFromRequest(req: Request): AuthSessionRecord | null {
+    if (!authEnabled) return null;
+    const token = parseSessionCookie(req.header('cookie'));
+    if (!token) return null;
+    return store.getAuthSessionByTokenHash(sha256Hex(token), new Date().toISOString());
+  }
+
+  function authStatus(req: Request): AuthStatus {
+    if (!authEnabled) {
+      return { authEnabled: false, configured: false, authenticated: true, setupRequired: false };
+    }
+    if (!store.getAuthConfig()) {
+      return { authEnabled: true, configured: false, authenticated: false, setupRequired: true };
+    }
+    return {
+      authEnabled: true,
+      configured: true,
+      authenticated: Boolean(sessionFromRequest(req)),
+      setupRequired: false,
+    };
+  }
+
+  function setSessionCookie(req: Request, res: Response, token: string): void {
+    res.cookie(SESSION_COOKIE, token, {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: requestIsHttps(req),
+      maxAge: resolved.authSessionTtlMs,
+      path: '/',
+    });
+  }
+
+  function clearSessionCookie(req: Request, res: Response): void {
+    res.clearCookie(SESSION_COOKIE, {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: requestIsHttps(req),
+      path: '/',
+    });
+  }
+
+  function issueSession(name: string): { token: string; expiresAt: string } {
+    const token = generateSessionToken();
+    const now = Date.now();
+    const session: AuthSessionRecord = {
+      id: crypto.randomUUID(),
+      tokenHash: sha256Hex(token),
+      name: cleanInline(name, 60) || '未命名设备',
+      createdAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + resolved.authSessionTtlMs).toISOString(),
+    };
+    store.createAuthSession(session);
+    return { token, expiresAt: session.expiresAt };
+  }
+
+  function requestIp(req: Request): string {
+    return req.ip || req.socket.remoteAddress || 'unknown';
+  }
+
+  function tooManyAttempts(res: Response, retryAfterSec: number): void {
+    const waitMinutes = Math.max(1, Math.ceil(retryAfterSec / 60));
+    res.setHeader('Retry-After', String(Math.max(1, retryAfterSec)));
+    errorResponse(
+      res,
+      429,
+      'TOO_MANY_ATTEMPTS',
+      `尝试次数过多，请在 ${waitMinutes} 分钟后重试。`,
+      { retryAfter: Math.max(1, retryAfterSec) },
+    );
+  }
+
+  // Auth endpoints ----------------------------------------------------------------
+  // Keep these definitions before the auth middleware below. The health route is
+  // public too; every other /api route is protected when authEnabled is true.
+
+  app.use('/api/auth', (_req, res, next) => {
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+
+  app.get('/api/auth/status', (req, res) => {
+    res.json(authStatus(req));
+  });
+
+  app.post('/api/auth/setup', async (req, res) => {
+    if (!authEnabled) {
+      errorResponse(res, 409, 'AUTH_DISABLED', '此服务器已关闭访问校验。');
+      return;
+    }
+    if (store.getAuthConfig()) {
+      errorResponse(res, 409, 'AUTH_ALREADY_CONFIGURED', '访问校验口令已经设置，请直接校验。');
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const password = validatePassword(body.password);
+    if (!password.ok) {
+      errorResponse(res, 400, 'VALIDATION_ERROR', password.message);
+      return;
+    }
+    const passwordHash = await hashPassword(password.value);
+    const created = store.createAuthConfig(passwordHash);
+    if (!created) {
+      // Another first-run setup completed while this request was hashing.
+      errorResponse(res, 409, 'AUTH_ALREADY_CONFIGURED', '访问校验口令已经设置，请直接校验。');
+      return;
+    }
+    const session = issueSession(String(res.locals.deviceName || '网页端'));
+    setSessionCookie(req, res, session.token);
+    res.status(201).json({
+      ok: true,
+      authEnabled: true,
+      expiresAt: session.expiresAt,
+    });
+  });
+
+  app.post('/api/auth/login', async (req, res) => {
+    if (!authEnabled) {
+      res.json({ ok: true, authEnabled: false, expiresAt: null });
+      return;
+    }
+    const config = store.getAuthConfig();
+    if (!config) {
+      errorResponse(res, 409, 'AUTH_NOT_CONFIGURED', '服务器尚未设置访问校验口令，请先在网页端完成首次设置。');
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const passwordRaw = typeof body.password === 'string' ? body.password : '';
+
+    const ipKey = `login:${requestIp(req)}`;
+    const state = loginIpLimiter.check(ipKey);
+    if (!state.allowed) {
+      tooManyAttempts(res, state.retryAfterSec);
+      return;
+    }
+    if (!passwordRaw) {
+      errorResponse(res, 400, 'VALIDATION_ERROR', '请输入校验口令。');
+      return;
+    }
+
+    const passwordOk = passwordRaw.length <= 512 ? await verifyPassword(passwordRaw, config.passwordHash) : false;
+    if (!passwordOk) {
+      loginIpLimiter.recordFailure(ipKey);
+      errorResponse(res, 401, 'INVALID_CREDENTIALS', '校验口令不正确。');
+      return;
+    }
+    loginIpLimiter.reset(ipKey);
+    const session = issueSession(String(res.locals.deviceName || '网页端'));
+    setSessionCookie(req, res, session.token);
+    res.json({
+      ok: true,
+      authEnabled: true,
+      expiresAt: session.expiresAt,
+    });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    if (authEnabled) {
+      const token = parseSessionCookie(req.header('cookie'));
+      if (token) store.deleteAuthSessionByTokenHash(sha256Hex(token));
+    }
+    clearSessionCookie(req, res);
+    res.json({ ok: true });
+  });
+
+  // Public: the native app redeems a one-time code shown by an authenticated
+  // web session. A successful claim returns the raw session token exactly once.
+  app.post('/api/auth/pair/claim', (req, res) => {
+    if (!authEnabled) {
+      errorResponse(res, 409, 'AUTH_DISABLED', '此服务器未启用访问校验，无需扫码校验。');
+      return;
+    }
+    if (!store.getAuthConfig()) {
+      errorResponse(res, 409, 'AUTH_NOT_CONFIGURED', '服务器尚未设置访问校验口令，请先在网页端完成首次设置。');
+      return;
+    }
+    const ipKey = `pair:${requestIp(req)}`;
+    const state = pairClaimLimiter.check(ipKey);
+    if (!state.allowed) {
+      tooManyAttempts(res, state.retryAfterSec);
+      return;
+    }
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const normalized = normalizePairingCode(body.code);
+    if (!normalized) {
+      pairClaimLimiter.recordFailure(ipKey);
+      errorResponse(res, 400, 'PAIR_CODE_INVALID', '配对码无效，请检查后重试。');
+      return;
+    }
+
+    const now = Date.now();
+    const nowIso = new Date(now).toISOString();
+    store.pruneAuth(nowIso, new Date(now - 24 * 60 * 60 * 1000).toISOString());
+    const token = generateSessionToken();
+    const expiresAt = new Date(now + resolved.authSessionTtlMs).toISOString();
+    const bodyDeviceName = typeof body.deviceName === 'string' ? cleanInline(body.deviceName, 60) : '';
+    const deviceName = bodyDeviceName || cleanInline(String(res.locals.deviceName || ''), 60) || 'Android 设备';
+    const claimed = store.claimAuthPairing({
+      codeHash: sha256Hex(compactPairingCode(normalized)),
+      sessionId: crypto.randomUUID(),
+      tokenHash: sha256Hex(token),
+      deviceName,
+      now: nowIso,
+      sessionExpiresAt: expiresAt,
+    });
+    if (claimed.status !== 'claimed') {
+      pairClaimLimiter.recordFailure(ipKey);
+      if (claimed.status === 'used') {
+        errorResponse(res, 410, 'PAIR_CODE_USED', '这个二维码已经使用过，请在网页端刷新后重试。');
+      } else if (claimed.status === 'expired') {
+        errorResponse(res, 410, 'PAIR_CODE_EXPIRED', '二维码已过期，请在网页端刷新后重试。');
+      } else {
+        errorResponse(res, 400, 'PAIR_CODE_INVALID', '配对码无效，请检查后重试。');
+      }
+      return;
+    }
+    pairClaimLimiter.reset(ipKey);
+    res.json({ token, expiresAt, authEnabled: true });
+  });
+
   function bookExistsOr404(id: string, res: Response): boolean {
     if (!BOOK_ID_RE.test(id) || !store.getBook(id)) {
       errorResponse(res, 404, 'BOOK_NOT_FOUND', '这本书不存在，可能已从书架中移除。');
@@ -239,6 +502,82 @@ export function createApp(options: AppOptions): AppContext {
       time: new Date().toISOString(),
       maxUploadMb: resolved.maxUploadMb,
     });
+  });
+
+  // Every route defined below this line (except the public health route above)
+  // requires a verified session when the access gate is enabled.
+  app.use('/api', (_req, res, next) => {
+    if (!authEnabled) {
+      next();
+      return;
+    }
+    if (!store.getAuthConfig()) {
+      errorResponse(res, 401, 'SETUP_REQUIRED', '请先在网页端设置访问校验口令。');
+      return;
+    }
+    const session = sessionFromRequest(_req);
+    if (!session) {
+      errorResponse(res, 401, 'AUTH_REQUIRED', '请先完成访问校验。');
+      return;
+    }
+    res.locals.authSessionId = session.id;
+    next();
+  });
+
+  // Protected: only a verified web session can mint a one-time app QR code.
+  app.post('/api/auth/pair', (req, res) => {
+    if (!authEnabled) {
+      errorResponse(res, 400, 'AUTH_DISABLED', '当前服务器未启用访问校验。');
+      return;
+    }
+    const sessionId = String(res.locals.authSessionId ?? '');
+    if (!sessionId) {
+      errorResponse(res, 401, 'AUTH_REQUIRED', '请先完成访问校验。');
+      return;
+    }
+    const now = Date.now();
+    const nowIso = new Date(now).toISOString();
+    store.pruneAuth(nowIso, new Date(now - 24 * 60 * 60 * 1000).toISOString());
+    const code = generatePairingCode();
+    const expiresAt = new Date(now + resolved.authPairingTtlMs).toISOString();
+    store.createAuthPairing({
+      id: crypto.randomUUID(),
+      codeHash: sha256Hex(compactPairingCode(code)),
+      createdBySessionId: sessionId,
+      createdAt: nowIso,
+      expiresAt,
+    });
+    const payload: PairingCodeInfo = {
+      code,
+      expiresAt,
+      ttlSeconds: Math.max(1, Math.round(resolved.authPairingTtlMs / 1000)),
+    };
+    res.status(201).json(payload);
+  });
+
+  app.get('/api/auth/pair/:code', (req, res) => {
+    const code = normalizePairingCode(req.params.code);
+    if (!code) {
+      errorResponse(res, 400, 'PAIR_CODE_INVALID', '配对码格式不正确。');
+      return;
+    }
+    const row = store.getAuthPairingByCodeHash(sha256Hex(compactPairingCode(code)));
+    if (!row) {
+      errorResponse(res, 404, 'PAIR_CODE_NOT_FOUND', '没有找到这个配对码，请刷新二维码。');
+      return;
+    }
+    const nowIso = new Date().toISOString();
+    const payload: PairingStatus = {
+      code,
+      expiresAt: row.expiresAt,
+      used: Boolean(row.usedAt),
+      expired: !row.usedAt && row.expiresAt <= nowIso,
+    };
+    if (row.usedAt) {
+      payload.usedAt = row.usedAt;
+      if (row.deviceName) payload.deviceName = row.deviceName;
+    }
+    res.json(payload);
   });
 
   // Books ------------------------------------------------------------------------

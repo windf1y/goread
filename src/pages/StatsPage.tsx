@@ -19,6 +19,7 @@ import {
   type LibraryStats,
 } from '../../shared/types';
 import { api } from '../api';
+import { AccountPanel } from '../components/AccountControls';
 import { PageHeader } from '../components/Layout';
 import { useApp, useSyncEvent } from '../context/AppContext';
 import {
@@ -383,6 +384,8 @@ export function StatsPage() {
           })}
         </div>
       </section>
+
+      <AccountPanel />
     </div>
   );
 }

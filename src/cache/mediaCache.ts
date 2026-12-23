@@ -223,3 +223,14 @@ export async function evictBookMedia(bookId: string): Promise<void> {
 export async function cachedImageCount(): Promise<number> {
   return (await allKeys()).length;
 }
+
+/**
+ * Drop cached covers/illustrations (and their live Blob URLs) when a user logs
+ * out. The IndexedDB connection stays usable for the next logged-in session.
+ */
+export async function clearMediaCache(): Promise<void> {
+  for (const objectUrl of objectUrls.values()) URL.revokeObjectURL(objectUrl);
+  objectUrls.clear();
+  resolvedCache.clear();
+  await deleteKeys(await allKeys());
+}

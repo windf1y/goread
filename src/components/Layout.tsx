@@ -8,6 +8,11 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { cn } from '../utils';
+import {
+  EndVerificationIconButton,
+  PairingIconButton,
+  SidebarVerification,
+} from './AccountControls';
 import { Logo, LogoMark } from './Logo';
 
 const NAV_ITEMS = [
@@ -47,6 +52,8 @@ function Sidebar() {
 
       <div className="sidebar-spacer" />
 
+      <SidebarVerification />
+
       <div className={cn('sidebar-status', online ? 'is-online' : 'is-reconnecting')} title={deviceName}>
         <span className="sync-dot" />
         <span>{online ? '已同步' : '正在重连'}</span>
@@ -63,9 +70,13 @@ function MobileTopbar() {
         <LogoMark size={32} />
         <span className="mobile-brand-name">灯下</span>
       </NavLink>
-      <div className={cn('mobile-sync', syncStatus === 'connected' ? 'is-online' : 'is-reconnecting')}>
-        <span className="sync-dot" />
-        <span>{syncStatus === 'connected' ? '已同步' : '连接中'}</span>
+      <div className="mobile-topbar-actions">
+        <div className={cn('mobile-sync', syncStatus === 'connected' ? 'is-online' : 'is-reconnecting')}>
+          <span className="sync-dot" />
+          <span>{syncStatus === 'connected' ? '已同步' : '连接中'}</span>
+        </div>
+        <PairingIconButton className="mobile-verify-btn" />
+        <EndVerificationIconButton className="mobile-verify-btn" />
       </div>
     </header>
   );
