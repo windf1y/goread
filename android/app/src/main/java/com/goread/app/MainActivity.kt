@@ -15,7 +15,12 @@ import android.text.InputType
 import android.text.TextWatcher
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.view.Gravity
+import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
+import android.webkit.RenderProcessGoneDetail
+import android.widget.FrameLayout
+import android.widget.TextView
 import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
@@ -71,6 +76,9 @@ class MainActivity : AppCompatActivity() {
     private var passphraseVisible = false
     private var formattingPairCode = false
     private var pendingFileCallback: ValueCallback<Array<Uri>>? = null
+
+    private var diagView: TextView? = null
+    private val diagLines = ArrayDeque<String>()
 
     private enum class AccessMode { TOKEN, OPEN, NONE }
 
@@ -536,6 +544,8 @@ class MainActivity : AppCompatActivity() {
             CookieManager.getInstance().setCookie(server, "${SessionCookie.NAME}=; Path=/; Max-Age=0")
             CookieManager.getInstance().flush()
         }
+        diagView?.isVisible = false
+        diagLines.clear()
         WebStorage.getInstance().deleteAllData()
         binding.webView.clearCache(true)
         binding.webView.stopLoading()
@@ -546,6 +556,8 @@ class MainActivity : AppCompatActivity() {
         webVisible = false
         webLoadFailed = false
         binding.webPane.isVisible = false
+        diagView?.isVisible = false
+        diagLines.clear()
         binding.webLoading.isVisible = false
         binding.webError.isVisible = false
         binding.busyOverlay.isVisible = false
@@ -579,6 +591,54 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    // On-screen diagnostics ---------------------------------------------------------
+
+    private fun webViewVersion(): String = try {
+        val pkg = WebView.getCurrentWebViewPackage()
+        "${pkg?.packageName} ${pkg?.versionName}"
+    } catch (_: Exception) {
+        "unknown"
+    }
+
+    /** Shows WebView problems on screen so a blank page can be diagnosed without adb. Tap to dismiss. */
+    private fun reportDiag(line: String) {
+        runOnUiThread {
+            diagLines.addLast(line.take(400))
+            while (diagLines.size > 8) diagLines.removeFirst()
+            val view = diagView ?: TextView(this).also { tv ->
+                tv.setBackgroundColor(Color.parseColor("#E6000000"))
+                tv.setTextColor(Color.WHITE)
+                tv.textSize = 11f
+                tv.setPadding(dp(10), dp(10), dp(10), dp(10) + dp(24))
+                tv.setTextIsSelectable(false)
+                tv.setOnClickListener { it.isVisible = false }
+                binding.webPane.addView(
+                    tv,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.WRAP_CONTENT,
+                        Gravity.BOTTOM,
+                    ),
+                )
+                diagView = tv
+            }
+            view.text = "GoRead diag (tap to hide)\nWebView ${webViewVersion()}\nAndroid ${Build.VERSION.RELEASE} / ${Build.MODEL}\n" +
+                diagLines.joinToString("\n")
+            view.isVisible = true
+        }
+    }
+
+    private fun checkPageRendered() {
+        binding.webView.postDelayed({
+            if (!webVisible || webLoadFailed) return@postDelayed
+            binding.webView.evaluateJavascript(
+                "(function(){var r=document.getElementById('root');return r?r.childElementCount:-1;})()",
+            ) { value ->
+                val count = value?.trim('"')?.toIntOrNull() ?: -2
+                if (count <= 0) reportDiag("6s after load: #root has no content (result=$value, url=${binding.webView.url})")
+            }
+        }, 6000)
+    }
     // WebView ---------------------------------------------------------------------
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -620,7 +680,13 @@ class MainActivity : AppCompatActivity() {
                 super.onPageFinished(view, url)
                 if (webVisible && !webLoadFailed && !url.isNullOrBlank() && url != "about:blank") {
                     binding.webLoading.isVisible = false
+                    checkPageRendered()
                 }
+            }
+
+            override fun onRenderProcessGone(view: WebView?, detail: RenderProcessGoneDetail?): Boolean {
+                reportDiag("WebView render process gone (crashed=${detail?.didCrash()})")
+                return true
             }
 
             override fun onReceivedError(
@@ -629,6 +695,7 @@ class MainActivity : AppCompatActivity() {
                 error: WebResourceError?,
             ) {
                 super.onReceivedError(view, request, error)
+                reportDiag("load error: ${error?.errorCode} ${error?.description} ${request?.url}")
                 if (webVisible && request?.isForMainFrame == true) {
                     showWebError(getString(R.string.web_error_subtitle))
                 }
@@ -647,6 +714,13 @@ class MainActivity : AppCompatActivity() {
         }
 
         webView.webChromeClient = object : WebChromeClient() {
+            override fun onConsoleMessage(message: ConsoleMessage?): Boolean {
+                if (message?.messageLevel() == ConsoleMessage.MessageLevel.ERROR) {
+                    reportDiag("JS error: ${message?.message()} (${message?.sourceId()?.substringAfterLast('/')}:${message?.lineNumber()})")
+                }
+                return super.onConsoleMessage(message)
+            }
+
             override fun onShowFileChooser(
                 webView: WebView?,
                 filePathCallback: ValueCallback<Array<Uri>>,
