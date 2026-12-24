@@ -497,23 +497,37 @@ class MainActivity : AppCompatActivity() {
         binding.webError.isVisible = false
         binding.webLoading.isVisible = true
         binding.busyOverlay.isVisible = false
-        injectSessionCookie()
-        binding.webView.loadUrl("$server/")
+        diagLines.clear()
+        diagView?.isVisible = false
+        injectSessionCookie { binding.webView.loadUrl("$server/") }
     }
 
-    private fun injectSessionCookie() {
+    /**
+     * Writes the session cookie and only then runs [onReady]. Cookie writes are
+     * asynchronous in WebView; loading before they land makes the first status
+     * request go out unauthenticated, which the web app reports as an expired session.
+     */
+    private fun injectSessionCookie(onReady: () -> Unit) {
         val server = currentServer ?: return
         val cookies = CookieManager.getInstance()
         cookies.setAcceptCookie(true)
         cookies.setAcceptThirdPartyCookies(binding.webView, false)
-        cookies.setCookie(server, "${SessionCookie.NAME}=; Path=/; Max-Age=0")
-        if (currentMode == AccessMode.TOKEN && currentToken != null) {
-            cookies.setCookie(
-                server,
-                SessionCookie.cookieValue(currentToken!!, server.startsWith("https://")),
-            )
+        val token = currentToken
+        val value = if (currentMode == AccessMode.TOKEN && token != null) {
+            SessionCookie.cookieValue(token, server.startsWith("https://"))
+        } else {
+            "${SessionCookie.NAME}=; Path=/; Max-Age=0"
         }
-        cookies.flush()
+        var done = false
+        fun finish() {
+            if (done) return
+            done = true
+            cookies.flush()
+            onReady()
+        }
+        cookies.setCookie(server, value) { finish() }
+        // Safety net in case the callback is never delivered by an old WebView.
+        binding.webView.postDelayed({ finish() }, 1500)
     }
 
     private fun showWebError(message: String) {
@@ -528,8 +542,7 @@ class MainActivity : AppCompatActivity() {
         webLoadFailed = false
         binding.webError.isVisible = false
         binding.webLoading.isVisible = true
-        injectSessionCookie()
-        binding.webView.loadUrl("$server/")
+        injectSessionCookie { binding.webView.loadUrl("$server/") }
     }
 
     /**
@@ -544,8 +557,6 @@ class MainActivity : AppCompatActivity() {
             CookieManager.getInstance().setCookie(server, "${SessionCookie.NAME}=; Path=/; Max-Age=0")
             CookieManager.getInstance().flush()
         }
-        diagView?.isVisible = false
-        diagLines.clear()
         WebStorage.getInstance().deleteAllData()
         binding.webView.clearCache(true)
         binding.webView.stopLoading()
@@ -556,8 +567,6 @@ class MainActivity : AppCompatActivity() {
         webVisible = false
         webLoadFailed = false
         binding.webPane.isVisible = false
-        diagView?.isVisible = false
-        diagLines.clear()
         binding.webLoading.isVisible = false
         binding.webError.isVisible = false
         binding.busyOverlay.isVisible = false
@@ -574,6 +583,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun handleAuthInvalidated(reason: String?) {
         if (!webVisible) return
+        val server = currentServer
+        val sent = server?.let { CookieManager.getInstance().getCookie(it) }.orEmpty()
+        reportDiag(
+            "auth invalidated: reason=$reason mode=$currentMode tokenLen=${currentToken?.length} " +
+                "cookieSent=${sent.contains(SessionCookie.NAME)} server=$server",
+        )
         val message = if (reason == "logout") {
             getString(R.string.session_logged_out)
         } else {
@@ -612,7 +627,7 @@ class MainActivity : AppCompatActivity() {
                 tv.setPadding(dp(10), dp(10), dp(10), dp(10) + dp(24))
                 tv.setTextIsSelectable(false)
                 tv.setOnClickListener { it.isVisible = false }
-                binding.webPane.addView(
+                binding.root.addView(
                     tv,
                     FrameLayout.LayoutParams(
                         FrameLayout.LayoutParams.MATCH_PARENT,
