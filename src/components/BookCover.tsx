@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import type { Book } from '../../shared/types';
 import { resolveCachedImage } from '../cache/mediaCache';
 import { cn, formatLabel, hashString } from '../utils';
@@ -16,6 +16,7 @@ export function BookCover({
   className?: string;
   eager?: boolean;
 }) {
+  const coverRef = useRef<HTMLDivElement | null>(null);
   const [failed, setFailed] = useState(false);
   const [resolvedSrc, setResolvedSrc] = useState<string | null>(null);
   const rawSrc = `/api/books/${book.id}/cover?v=${encodeURIComponent(book.updatedAt ?? '')}`;
@@ -44,6 +45,18 @@ export function BookCover({
     };
   }, [rawSrc, showImage]);
 
+  // Older WebViews lack container-query units (cqw); expose 1% of the cover width instead.
+  useEffect(() => {
+    const el = coverRef.current;
+    if (!el) return;
+    const apply = () => el.style.setProperty('--cq', `${el.clientWidth / 100}px`);
+    apply();
+    if (typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(apply);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, []);
+
   const hash = hashString(`${book.title}|${book.id}`);
   const palette = hash % 6;
   const pattern = (hash >> 4) % 4;
@@ -53,6 +66,7 @@ export function BookCover({
 
   return (
     <div
+      ref={coverRef}
       className={cn(
         'book-cover',
         `cover-p${palette}`,
