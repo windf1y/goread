@@ -405,3 +405,30 @@ describe('access verification without accounts', () => {
     );
   });
 });
+
+describe('native session exchange', () => {
+  it('turns a valid token into a server-issued cookie and ignores invalid ones', async () => {
+    await withServer(async (server) => {
+      const cookie = await setupPassphrase(server);
+      const token = cookie.slice(SESSION_COOKIE.length + 1);
+      const post = (value: string) =>
+        fetch(`${server.base}/api/auth/session/exchange`, {
+          method: 'POST',
+          redirect: 'manual',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: `token=${value}`,
+        });
+
+      const ok = await post(token);
+      expect(ok.status).toBe(303);
+      expect(ok.headers.get('location')).toBe('/');
+      const issued = readSessionCookie(ok.headers.getSetCookie());
+      expect(issued).toBe(cookie);
+      expect(ok.headers.getSetCookie()[0]).toContain('HttpOnly');
+
+      const bad = await post('x'.repeat(43));
+      expect(bad.status).toBe(303);
+      expect(readSessionCookie(bad.headers.getSetCookie())).toBeNull();
+    });
+  });
+});

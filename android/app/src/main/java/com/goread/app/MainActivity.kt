@@ -499,7 +499,7 @@ class MainActivity : AppCompatActivity() {
         binding.busyOverlay.isVisible = false
         diagLines.clear()
         diagView?.isVisible = false
-        injectSessionCookie { binding.webView.loadUrl("$server/") }
+        injectSessionCookie { loadWebApp(server) }
     }
 
     /**
@@ -525,11 +525,30 @@ class MainActivity : AppCompatActivity() {
             cookies.flush()
             onReady()
         }
-        cookies.setCookie(server, value) { finish() }
+        cookies.setCookie(server, value) { accepted ->
+            if (!accepted) reportDiag("setCookie rejected by WebView")
+            finish()
+        }
         // Safety net in case the callback is never delivered by an old WebView.
         binding.webView.postDelayed({ finish() }, 1500)
     }
 
+    /**
+     * Opens the reader. If this WebView refused the injected cookie, falls back to a
+     * POST exchange so the server itself issues the cookie in a normal response.
+     */
+    private fun loadWebApp(server: String) {
+        val token = currentToken
+        if (currentMode == AccessMode.TOKEN && token != null) {
+            val stored = CookieManager.getInstance().getCookie(server).orEmpty().contains(SessionCookie.NAME)
+            if (!stored) {
+                reportDiag("cookie was not stored by WebView; using server exchange")
+                binding.webView.postUrl("$server/api/auth/session/exchange", "token=$token".toByteArray())
+                return
+            }
+        }
+        binding.webView.loadUrl("$server/")
+    }
     private fun showWebError(message: String) {
         webLoadFailed = true
         binding.webLoading.isVisible = false
@@ -542,7 +561,7 @@ class MainActivity : AppCompatActivity() {
         webLoadFailed = false
         binding.webError.isVisible = false
         binding.webLoading.isVisible = true
-        injectSessionCookie { binding.webView.loadUrl("$server/") }
+        injectSessionCookie { loadWebApp(server) }
     }
 
     /**

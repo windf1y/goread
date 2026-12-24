@@ -485,6 +485,30 @@ export function createApp(options: AppOptions): AppContext {
     res.json({ token, expiresAt, authEnabled: true });
   });
 
+  // Public: lets the Android WebView adopt a session token it already holds. Some
+  // vendor WebViews refuse CookieManager.setCookie(), so the cookie is issued by a
+  // normal HTTP response instead. The token travels in a POST body, never in a URL.
+  app.post('/api/auth/session/exchange', express.urlencoded({ extended: false, limit: '4kb' }), (req, res) => {
+    const home = '/';
+    if (!authEnabled) {
+      res.redirect(303, home);
+      return;
+    }
+    const ipKey = `exchange:${requestIp(req)}`;
+    if (!pairClaimLimiter.check(ipKey).allowed) {
+      res.redirect(303, home);
+      return;
+    }
+    const raw = (req.body as Record<string, unknown> | undefined)?.token;
+    const token = typeof raw === 'string' ? raw : '';
+    if (/^[A-Za-z0-9_-]{32,128}$/.test(token) && store.getAuthSessionByTokenHash(sha256Hex(token), new Date().toISOString())) {
+      setSessionCookie(req, res, token);
+    } else {
+      pairClaimLimiter.recordFailure(ipKey);
+    }
+    res.setHeader('Cache-Control', 'no-store');
+    res.redirect(303, home);
+  });
   function bookExistsOr404(id: string, res: Response): boolean {
     if (!BOOK_ID_RE.test(id) || !store.getBook(id)) {
       errorResponse(res, 404, 'BOOK_NOT_FOUND', '这本书不存在，可能已从书架中移除。');
