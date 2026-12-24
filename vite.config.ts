@@ -1,4 +1,4 @@
-import { defineConfig } from 'vite';
+﻿import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
 const apiPort = process.env.API_PORT || '8787';
@@ -18,6 +18,9 @@ export default defineConfig({
     outDir: 'dist/client',
     emptyOutDir: true,
     sourcemap: false,
+    // Older Android WebViews / vendor browsers fail silently on newer syntax, which shows up as a blank dark page.
+    target: ['es2019', 'chrome70', 'safari13'],
   },
 });
+
 

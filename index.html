@@ -1,4 +1,4 @@
-<!doctype html>
+﻿<!doctype html>
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
@@ -14,9 +14,24 @@
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
     <title>灯下</title>
-  </head>
+    <script>
+      (function () {
+        function show(msg) {
+          var root = document.getElementById('root');
+          if (root && root.childNodes.length) return;
+          var box = document.createElement('pre');
+          box.style.cssText = 'margin:0;padding:20px;color:#ece5d8;white-space:pre-wrap;word-break:break-all;font:13px/1.6 sans-serif';
+          box.textContent = 'GoRead failed to start\n' + msg + '\n' + navigator.userAgent;
+          document.body.appendChild(box);
+        }
+        window.addEventListener('error', function (e) { show(String(e.message || e.error)); });
+        window.addEventListener('unhandledrejection', function (e) { show(String(e.reason)); });
+        setTimeout(function () { show('No content rendered after 8s (script blocked or unsupported browser).'); }, 8000);
+      })();
+    </script>  </head>
   <body>
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
+
