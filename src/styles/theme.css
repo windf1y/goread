@@ -729,3 +729,12 @@
     border-radius: 22px;
   }
 }
+
+/* Mobile/WebView safety: heavy compositing effects (backdrop blur, fixed noise layer, fixed gradients) can render a solid black page on some phones and Android WebViews. */
+@media (max-width: 900px), (pointer: coarse) {
+  body { background-attachment: scroll; }
+  body::before { display: none; }
+  .mobile-topbar, .mobile-nav, .sidebar { -webkit-backdrop-filter: none; backdrop-filter: none; }
+  .mobile-topbar { background: rgb(13, 17, 23); }
+  .mobile-nav { background: rgb(19, 24, 32); }
+}

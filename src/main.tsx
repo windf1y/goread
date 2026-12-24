@@ -1,4 +1,4 @@
-import { StrictMode } from 'react';
+﻿import { Component, StrictMode, type ReactNode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { BrowserRouter } from 'react-router-dom';
 import App from './App';
@@ -41,12 +41,27 @@ function Root() {
   );
 }
 
+class CrashGuard extends Component<{ children: ReactNode }, { error: Error | null }> {
+  state = { error: null as Error | null };
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+  render() {
+    if (!this.state.error) return this.props.children;
+    return (
+      <div style={{ padding: 24, color: '#ece5d8', fontFamily: 'sans-serif', wordBreak: 'break-all' }}>
+        <h2>Page crashed</h2>
+        <pre style={{ whiteSpace: 'pre-wrap' }}>{String(this.state.error.stack || this.state.error.message)}</pre>
+        <button onClick={() => location.reload()}>Reload</button>
+      </div>
+    );
+  }
+}
+
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <BrowserRouter>
-      <AuthProvider>
-        <Root />
-      </AuthProvider>
+      <CrashGuard><AuthProvider><Root /></AuthProvider></CrashGuard>
     </BrowserRouter>
   </StrictMode>,
 );
@@ -64,3 +79,5 @@ if ('serviceWorker' in navigator) {
     });
   }
 }
+
+
