@@ -77,6 +77,7 @@ class MainActivity : AppCompatActivity() {
     private var formattingPairCode = false
     private var pendingFileCallback: ValueCallback<Array<Uri>>? = null
 
+    private var diagEnabled = false
     private var diagView: TextView? = null
     private val diagLines = ArrayDeque<String>()
 
@@ -134,8 +135,20 @@ class MainActivity : AppCompatActivity() {
         binding.authContent.maxWidthPx = dp(480)
         binding.webErrorContent.maxWidthPx = dp(420)
 
+        diagEnabled = prefs.getBoolean(KEY_DIAG, false)
         configureWebView()
         setupLoginUi()
+        // Hidden switch: long-press an empty area of the login screen to toggle diagnostics.
+        binding.authContent.setOnLongClickListener {
+            diagEnabled = !diagEnabled
+            prefs.edit().putBoolean(KEY_DIAG, diagEnabled).apply()
+            if (!diagEnabled) {
+                diagView?.isVisible = false
+                diagLines.clear()
+            }
+            Toast.makeText(this, if (diagEnabled) "诊断信息：已开启" else "诊断信息：已关闭", Toast.LENGTH_SHORT).show()
+            true
+        }
         onBackPressedDispatcher.addCallback(this, backCallback)
         restoreSessionOrShowLogin()
     }
@@ -636,6 +649,7 @@ class MainActivity : AppCompatActivity() {
 
     /** Shows WebView problems on screen so a blank page can be diagnosed without adb. Tap to dismiss. */
     private fun reportDiag(line: String) {
+        if (!diagEnabled) return
         runOnUiThread {
             diagLines.addLast(line.take(400))
             while (diagLines.size > 8) diagLines.removeFirst()
@@ -866,6 +880,7 @@ class MainActivity : AppCompatActivity() {
         private const val PREFS_NAME = "goread_app"
         private const val KEY_LAST_SERVER = "last_server"
         private const val KEY_ACCESS_MODE = "access_mode"
+        private const val KEY_DIAG = "diagnostics"
         private const val MODE_TOKEN = "token"
         private const val MODE_OPEN = "open"
     }
