@@ -816,6 +816,10 @@
   margin-left: 7px;
 }
 
+.no-flex-gap .account-panel-pill > svg {
+  margin-right: 5px;
+}
+
 .no-flex-gap .marginalia-column-title > * + * {
   margin-left: 8px;
 }
@@ -879,6 +883,219 @@
     padding: 16px 12px;
     border-radius: 12px;
   }
+}
+
+/* Settings page ------------------------------------------------------------ */
+.settings-page {
+  display: flex;
+  flex-direction: column;
+}
+
+.app-settings-card {
+  margin-top: 18px;
+}
+
+.app-settings-card-title {
+  display: inline-flex;
+  align-items: center;
+  color: var(--ink);
+}
+
+.app-settings-card-title h2 {
+  margin: 0;
+  font-size: 16px;
+}
+
+.app-settings-card-title svg {
+  margin-right: 8px;
+  color: var(--accent-deep);
+}
+
+.settings-sync-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 10px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  color: var(--muted);
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid var(--line);
+}
+
+.settings-sync-pill.is-online {
+  color: var(--green);
+  background: var(--green-soft);
+  border-color: transparent;
+}
+
+.settings-sync-pill.is-offline {
+  color: var(--amber);
+  background: var(--amber-soft);
+  border-color: transparent;
+}
+
+.settings-rows {
+  display: flex;
+  flex-direction: column;
+  margin-top: 8px;
+}
+
+.settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 50px;
+  padding: 10px 0;
+  border-top: 1px solid var(--line);
+}
+
+.settings-row-block {
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.settings-label {
+  display: inline-flex;
+  align-items: center;
+  color: var(--ink-soft);
+  font-size: 14px;
+}
+
+.settings-label svg {
+  margin-right: 7px;
+  color: var(--muted);
+}
+
+.settings-value {
+  color: var(--ink);
+  font-size: 13.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-theme-list {
+  display: flex;
+  flex-wrap: wrap;
+  width: 100%;
+  margin-top: 10px;
+}
+
+.settings-theme-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 34px;
+  margin: 0 8px 8px 0;
+  padding: 0 12px;
+  color: var(--ink-soft);
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.settings-theme-chip.is-active {
+  color: var(--accent-deep);
+  background: var(--accent-soft);
+  border-color: rgba(223, 163, 107, 0.45);
+}
+
+.settings-theme-dot {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-right: 6px;
+  border-radius: 50%;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+}
+
+.settings-seg {
+  display: inline-flex;
+  padding: 3px;
+  background: rgba(255, 255, 255, 0.045);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+.settings-seg-btn {
+  height: 30px;
+  padding: 0 12px;
+  color: var(--ink-soft);
+  background: transparent;
+  border: 0;
+  border-radius: 7px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.settings-seg-btn + .settings-seg-btn {
+  margin-left: 2px;
+}
+
+.settings-seg-btn.is-active {
+  color: #16181d;
+  background: var(--accent-deep);
+  font-weight: 600;
+}
+
+.settings-stepper {
+  display: inline-flex;
+  align-items: center;
+}
+
+.settings-step-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  color: var(--ink);
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  cursor: pointer;
+}
+
+.settings-step-btn:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.settings-step-value {
+  min-width: 58px;
+  text-align: center;
+  color: var(--ink);
+  font-size: 13.5px;
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-switch {
+  position: relative;
+  width: 44px;
+  height: 26px;
+  padding: 2px;
+  background: rgba(255, 255, 255, 0.14);
+  border: 0;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: background 0.18s ease;
+}
+
+.settings-switch.is-on {
+  background: var(--accent-deep);
+}
+
+.settings-switch-thumb {
+  display: block;
+  width: 22px;
+  height: 22px;
+  background: #fff;
+  border-radius: 50%;
+  transition: transform 0.18s ease;
+}
+
+.settings-switch.is-on .settings-switch-thumb {
+  transform: translateX(18px);
 }
 
 @media (max-width: 900px) {

@@ -6,6 +6,7 @@ import { Toasts } from './components/Toasts';
 import { BookDetailPage } from './pages/BookDetailPage';
 import { LibraryPage } from './pages/LibraryPage';
 import { NotesPage } from './pages/NotesPage';
+import { SettingsPage } from './pages/SettingsPage';
 import { StatsPage } from './pages/StatsPage';
 
 const ReaderPage = lazy(() => import('./pages/ReaderPage').then((module) => ({ default: module.ReaderPage })));
@@ -41,6 +42,7 @@ export default function App() {
             <Route path="/book/:id" element={<BookDetailPage />} />
             <Route path="/notes" element={<NotesPage />} />
             <Route path="/stats" element={<StatsPage />} />
+            <Route path="/settings" element={<SettingsPage />} />
             <Route path="*" element={<NotFoundPage />} />
           </Route>
         </Routes>

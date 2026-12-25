@@ -15,10 +15,16 @@ data class ReleaseInfo(
     val notes: String,
 )
 
+sealed class UpdateCheckResult {
+    data class Available(val release: ReleaseInfo) : UpdateCheckResult()
+    data object UpToDate : UpdateCheckResult()
+    data object Skipped : UpdateCheckResult()
+    data object Error : UpdateCheckResult()
+}
+
 /**
  * Lightweight, zero-dependency GitHub Releases update checker for sideloaded APKs.
- * Only checks `releases/latest`, respects a 6-hour throttle and per-version skip,
- * and silently returns null on any network/parsing failure.
+ * Only checks `releases/latest`, respects a 6-hour throttle and per-version skip.
  */
 object UpdateChecker {
     private const val REPO_LATEST_URL = "https://api.github.com/repos/windf1y/goread/releases/latest"
@@ -60,23 +66,35 @@ object UpdateChecker {
         prefs.edit().putString(PREF_SKIPPED_VERSION, extractTagVersion(version)).apply()
     }
 
-    suspend fun checkForUpdate(
+    suspend fun checkForUpdateResult(
         prefs: SharedPreferences,
         currentVersion: String,
         force: Boolean = false,
-    ): ReleaseInfo? = withContext(Dispatchers.IO) {
+    ): UpdateCheckResult = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
-        if (!force && !shouldCheckNow(prefs, now)) return@withContext null
+        if (!force && !shouldCheckNow(prefs, now)) return@withContext UpdateCheckResult.Skipped
 
-        val release = fetchLatestRelease() ?: return@withContext null
+        val release = fetchLatestRelease() ?: return@withContext UpdateCheckResult.Error
         prefs.edit().putLong(PREF_LAST_CHECK_MS, now).apply()
 
         val skipped = prefs.getString(PREF_SKIPPED_VERSION, null)
         if (!force && skipped != null && compareVersions(release.version, skipped) <= 0) {
-            return@withContext null
+            return@withContext UpdateCheckResult.Skipped
         }
 
-        if (compareVersions(release.version, currentVersion) > 0) release else null
+        if (compareVersions(release.version, currentVersion) > 0) {
+            UpdateCheckResult.Available(release)
+        } else {
+            UpdateCheckResult.UpToDate
+        }
+    }
+
+    suspend fun checkForUpdate(
+        prefs: SharedPreferences,
+        currentVersion: String,
+        force: Boolean = false,
+    ): ReleaseInfo? {
+        return (checkForUpdateResult(prefs, currentVersion, force) as? UpdateCheckResult.Available)?.release
     }
 
     private fun fetchLatestRelease(): ReleaseInfo? {

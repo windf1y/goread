@@ -8,6 +8,8 @@ declare global {
   interface Window {
     GoReadAndroid?: {
       onAuthInvalidated?: (reason: string) => void;
+      getAppVersion?: () => string;
+      checkForUpdate?: () => void;
     };
   }
 }
@@ -21,5 +23,24 @@ export function notifyNativeAuthInvalidated(reason: NativeAuthInvalidation): voi
     window.GoReadAndroid?.onAuthInvalidated?.(reason);
   } catch {
     // A stale WebView bridge must never break the web logout/expiry flow.
+  }
+}
+
+export function getNativeAppVersion(): string | null {
+  try {
+    const value = window.GoReadAndroid?.getAppVersion?.();
+    return typeof value === 'string' && value.trim() ? value.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function requestNativeUpdateCheck(): boolean {
+  try {
+    if (typeof window.GoReadAndroid?.checkForUpdate !== 'function') return false;
+    window.GoReadAndroid.checkForUpdate();
+    return true;
+  } catch {
+    return false;
   }
 }

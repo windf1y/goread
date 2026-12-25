@@ -416,7 +416,7 @@ export function AccountPanel() {
           <h2>访问校验</h2>
         </div>
         <span className="account-panel-pill">
-          <ShieldCheck size={14} /> 已通过校验
+          <ShieldCheck size={14} /> <span>已通过校验</span>
         </span>
       </div>
       <div className="account-panel-body">
@@ -434,7 +434,7 @@ export function AccountPanel() {
           )}
           <button type="button" className="btn btn-secondary" onClick={() => void run()} disabled={busy}>
             <LogOut size={16} />
-            {busy ? '正在退出…' : '退出校验'}
+            <span>{busy ? '正在退出…' : '退出校验'}</span>
           </button>
         </div>
       </div>

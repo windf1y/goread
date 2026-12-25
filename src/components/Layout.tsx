@@ -5,6 +5,7 @@ import {
   ChartNoAxesColumnIncreasing,
   LibraryBig,
   NotebookPen,
+  Settings,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { cn } from '../utils';
@@ -19,6 +20,7 @@ const NAV_ITEMS = [
   { to: '/', label: '我的书架', shortLabel: '书架', icon: LibraryBig, end: true },
   { to: '/notes', label: '书签与笔记', shortLabel: '笔记', icon: NotebookPen, end: false },
   { to: '/stats', label: '阅读足迹', shortLabel: '足迹', icon: ChartNoAxesColumnIncreasing, end: false },
+  { to: '/settings', label: '设置', shortLabel: '设置', icon: Settings, end: false },
 ];
 
 function Sidebar() {

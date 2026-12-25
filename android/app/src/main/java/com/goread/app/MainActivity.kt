@@ -155,32 +155,51 @@ class MainActivity : AppCompatActivity() {
         checkForAppUpdate()
     }
 
-    private fun checkForAppUpdate() {
+    private fun checkForAppUpdate(force: Boolean = false) {
+        if (force) {
+            Toast.makeText(this, "正在检查更新…", Toast.LENGTH_SHORT).show()
+        }
         lifecycleScope.launch {
-            val release = UpdateChecker.checkForUpdate(prefs, BuildConfig.VERSION_NAME) ?: return@launch
-            if (isFinishing || isDestroyed) return@launch
-            val message = buildString {
-                append("当前版本：v").append(UpdateChecker.extractTagVersion(BuildConfig.VERSION_NAME))
-                append("\n最新版本：v").append(release.version)
-                if (release.notes.isNotBlank()) {
-                    append("\n\n").append(release.notes)
+            when (val result = UpdateChecker.checkForUpdateResult(prefs, BuildConfig.VERSION_NAME, force = force)) {
+                is UpdateCheckResult.Available -> {
+                    val release = result.release
+                    if (isFinishing || isDestroyed) return@launch
+                    val message = buildString {
+                        append("当前版本：v").append(UpdateChecker.extractTagVersion(BuildConfig.VERSION_NAME))
+                        append("\n最新版本：v").append(release.version)
+                        if (release.notes.isNotBlank()) {
+                            append("\n\n").append(release.notes)
+                        }
+                    }
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("发现新版本 v${release.version}")
+                        .setMessage(message)
+                        .setPositiveButton("立即下载") { _, _ ->
+                            try {
+                                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(release.downloadUrl)))
+                            } catch (_: ActivityNotFoundException) {
+                                Toast.makeText(this@MainActivity, "无法打开浏览器，请前往 GitHub Releases 下载", Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                        .setNeutralButton("忽略此版本") { _, _ ->
+                            UpdateChecker.skipVersion(prefs, release.version)
+                        }
+                        .setNegativeButton("稍后提醒", null)
+                        .show()
                 }
-            }
-            AlertDialog.Builder(this@MainActivity)
-                .setTitle("发现新版本 v${release.version}")
-                .setMessage(message)
-                .setPositiveButton("立即下载") { _, _ ->
-                    try {
-                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(release.downloadUrl)))
-                    } catch (_: ActivityNotFoundException) {
-                        Toast.makeText(this@MainActivity, "无法打开浏览器，请前往 GitHub Releases 下载", Toast.LENGTH_SHORT).show()
+                is UpdateCheckResult.UpToDate -> {
+                    if (force && !isFinishing && !isDestroyed) {
+                        val ver = UpdateChecker.extractTagVersion(BuildConfig.VERSION_NAME)
+                        Toast.makeText(this@MainActivity, "当前已是最新版本（v$ver）", Toast.LENGTH_SHORT).show()
                     }
                 }
-                .setNeutralButton("忽略此版本") { _, _ ->
-                    UpdateChecker.skipVersion(prefs, release.version)
+                is UpdateCheckResult.Error -> {
+                    if (force && !isFinishing && !isDestroyed) {
+                        Toast.makeText(this@MainActivity, "检查更新失败，请检查网络后重试", Toast.LENGTH_SHORT).show()
+                    }
                 }
-                .setNegativeButton("稍后提醒", null)
-                .show()
+                is UpdateCheckResult.Skipped -> Unit
+            }
         }
     }
 
@@ -665,6 +684,16 @@ class MainActivity : AppCompatActivity() {
         fun onAuthInvalidated(reason: String?) {
             runOnUiThread {
                 handleAuthInvalidated(reason)
+            }
+        }
+
+        @JavascriptInterface
+        fun getAppVersion(): String = UpdateChecker.extractTagVersion(BuildConfig.VERSION_NAME)
+
+        @JavascriptInterface
+        fun checkForUpdate() {
+            runOnUiThread {
+                checkForAppUpdate(force = true)
             }
         }
     }
