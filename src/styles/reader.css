@@ -2698,8 +2698,9 @@
 }
 
 .pdf-page-go {
-  display: grid;
-  place-items: center;
+  display: flex;
+  align-items: center;
+  justify-content: center;
   width: 34px;
   height: 34px;
   padding: 0;

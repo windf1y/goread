@@ -8,9 +8,11 @@ import {
   type FormEvent,
 } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.mjs';
-import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist/legacy/build/pdf.mjs';
-import pdfWorkerUrl from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
+import * as pdfjsLib from 'pdfjs-dist/legacy/build/pdf.js';
+import type { PDFDocumentProxy, RenderTask } from 'pdfjs-dist/types/src/display/api';
+// Bundled as a classic (iife) worker with runtime polyfills and transpiled to the build target:
+// old Android WebViews (Chromium < 80) lack module workers, newer syntax, and ES2020+ built-ins.
+import PdfWorker from './pdfWorker?worker';
 import {
   ArrowLeft,
   Bookmark,
@@ -39,7 +41,7 @@ import { readDirtyLocalProgress } from './progressCache';
 import { useProgressSaver, type SaveState } from './useProgressSaver';
 import { useWakeLock } from './useWakeLock';
 
-pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorkerUrl;
+pdfjsLib.GlobalWorkerOptions.workerPort = new PdfWorker();
 
 type PdfDrawer = 'outline' | 'notes' | null;
 
@@ -178,8 +180,6 @@ export function PdfReader({ book }: { book: BookDetail }) {
         cMapUrl: '/pdfjs/cmaps/',
         cMapPacked: true,
         standardFontDataUrl: '/pdfjs/standard_fonts/',
-        wasmUrl: '/pdfjs/wasm/',
-        iccUrl: '/pdfjs/iccs/',
         rangeChunkSize: 262144,
       });
     } catch (error) {
@@ -290,13 +290,15 @@ export function PdfReader({ book }: { book: BookDetail }) {
         const viewport = page.getViewport({ scale: applied });
         const canvas = canvasRef.current;
         if (!canvas) return;
+        const canvasContext = canvas.getContext('2d');
+        if (!canvasContext) return;
         const dpr = Math.min(window.devicePixelRatio || 1, 2);
         canvas.width = Math.max(1, Math.floor(viewport.width * dpr));
         canvas.height = Math.max(1, Math.floor(viewport.height * dpr));
         canvas.style.width = `${Math.floor(viewport.width)}px`;
         canvas.style.height = `${Math.floor(viewport.height)}px`;
         renderTask = page.render({
-          canvas,
+          canvasContext,
           viewport,
           transform: [dpr, 0, 0, dpr, 0, 0],
         });

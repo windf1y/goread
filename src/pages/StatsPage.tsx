@@ -180,7 +180,7 @@ export function StatsPage() {
             disabled={refreshing}
           >
             <RefreshCw size={16} className={cn(refreshing && 'spin')} />
-            刷新
+            <span>刷新</span>
           </button>
         }
       />

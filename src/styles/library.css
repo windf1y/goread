@@ -2673,11 +2673,7 @@
   }
 
   .book-card-hover {
-    padding: 24px 8px 9px;
-    opacity: 1;
-    transform: none;
-    pointer-events: auto;
-    background: linear-gradient(transparent, rgba(17, 14, 11, 0.58));
+    display: none;
   }
 
   .quick-read-btn {

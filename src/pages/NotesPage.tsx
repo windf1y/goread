@@ -204,7 +204,7 @@ export function NotesPage() {
           </div>
           <h2>还没有书签或笔记</h2>
           <button type="button" className="btn btn-primary" onClick={() => navigate('/')}>
-            <BookOpen size={16} /> 去书架
+            <BookOpen size={16} /> <span>去书架</span>
           </button>
         </div>
       ) : filtered.length === 0 ? (

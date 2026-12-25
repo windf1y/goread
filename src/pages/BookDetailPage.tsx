@@ -171,7 +171,7 @@ export function BookDetailPage() {
           <p>{error ?? '它可能已从书架中移除，或者链接不正确。'}</p>
           <div className="state-actions">
             <Link to="/" className="btn btn-primary">
-              <ArrowLeft size={16} /> 返回书架
+              <ArrowLeft size={16} /> <span>返回书架</span>
             </Link>
             <button type="button" className="btn btn-secondary" onClick={() => void loadBook()}>
               重试
@@ -203,7 +203,7 @@ export function BookDetailPage() {
       <div className="detail-topbar">
         <Link to="/" className="back-link">
           <ArrowLeft size={17} />
-          返回书架
+          <span>返回书架</span>
         </Link>
         <span className="detail-topbar-sep">/</span>
         <span className="detail-topbar-current">书籍详情</span>
@@ -231,7 +231,7 @@ export function BookDetailPage() {
               onClick={() => coverInputRef.current?.click()}
             >
               {coverBusy ? <UploadCloud size={15} className="bounce-soft" /> : <Camera size={15} />}
-              {coverBusy ? '正在上传…' : '更换封面'}
+              <span>{coverBusy ? '正在上传…' : '更换封面'}</span>
             </button>
           </div>
         </div>
@@ -241,7 +241,7 @@ export function BookDetailPage() {
             <span className="format-badge">{formatLabel(book.format)}</span>
             <span className={`status-pill status-${book.status}`}>
               {book.status === 'finished' && <CheckCircle2 size={13} />}
-              {STATUS_LABELS[book.status]}
+              <span>{STATUS_LABELS[book.status]}</span>
             </span>
             <span className="detail-fact-chip">{formatBytes(book.fileSize)}</span>
           </div>
@@ -280,7 +280,7 @@ export function BookDetailPage() {
             </button>
             <button type="button" className="btn btn-secondary btn-lg" onClick={() => setEditOpen(true)}>
               <Pencil size={16} />
-              编辑信息
+              <span>编辑信息</span>
             </button>
             <button
               type="button"
@@ -341,10 +341,10 @@ export function BookDetailPage() {
           </div>
           <div className="detail-section-counts">
             <span>
-              <Bookmark size={15} /> {bookmarks.length} 个书签
+              <Bookmark size={15} /> <span>{bookmarks.length} 个书签</span>
             </span>
             <span>
-              <StickyNote size={15} /> {notes.length} 条笔记
+              <StickyNote size={15} /> <span>{notes.length} 条笔记</span>
             </span>
           </div>
         </div>
@@ -383,7 +383,7 @@ export function BookDetailPage() {
                     <div className="marginalia-item-title">{bookmark.title}</div>
                     {bookmark.excerpt && <p className="marginalia-excerpt">{quoteText(bookmark.excerpt, 130)}</p>}
                     <span className="marginalia-jump">
-                      回到这里 <ArrowRight size={13} />
+                      <span>回到这里</span> <ArrowRight size={13} />
                     </span>
                   </button>
                 ))}
@@ -424,7 +424,7 @@ export function BookDetailPage() {
                     )}
                     <p className="marginalia-note-content">{quoteText(note.content, 180)}</p>
                     <span className="marginalia-jump">
-                      回到原文 <ArrowRight size={13} />
+                      <span>回到原文</span> <ArrowRight size={13} />
                     </span>
                   </button>
                 ))}

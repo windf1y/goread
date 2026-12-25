@@ -34,6 +34,7 @@ import android.webkit.WebViewClient
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
@@ -151,6 +152,36 @@ class MainActivity : AppCompatActivity() {
         }
         onBackPressedDispatcher.addCallback(this, backCallback)
         restoreSessionOrShowLogin()
+        checkForAppUpdate()
+    }
+
+    private fun checkForAppUpdate() {
+        lifecycleScope.launch {
+            val release = UpdateChecker.checkForUpdate(prefs, BuildConfig.VERSION_NAME) ?: return@launch
+            if (isFinishing || isDestroyed) return@launch
+            val message = buildString {
+                append("当前版本：v").append(UpdateChecker.extractTagVersion(BuildConfig.VERSION_NAME))
+                append("\n最新版本：v").append(release.version)
+                if (release.notes.isNotBlank()) {
+                    append("\n\n").append(release.notes)
+                }
+            }
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle("发现新版本 v${release.version}")
+                .setMessage(message)
+                .setPositiveButton("立即下载") { _, _ ->
+                    try {
+                        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(release.downloadUrl)))
+                    } catch (_: ActivityNotFoundException) {
+                        Toast.makeText(this@MainActivity, "无法打开浏览器，请前往 GitHub Releases 下载", Toast.LENGTH_SHORT).show()
+                    }
+                }
+                .setNeutralButton("忽略此版本") { _, _ ->
+                    UpdateChecker.skipVersion(prefs, release.version)
+                }
+                .setNegativeButton("稍后提醒", null)
+                .show()
+        }
     }
 
     private fun applyWindowInsets() {

@@ -815,7 +815,7 @@ export function createApp(options: AppOptions): AppContext {
     }
     res.setHeader('Content-Type', assetMimeForFile(fileName));
     res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
-    res.sendFile(full);
+    res.sendFile(full, { dotfiles: 'allow' });
   });
 
   app.get('/api/books/:id/file', (req, res) => {
@@ -837,7 +837,7 @@ export function createApp(options: AppOptions): AppContext {
     res.setHeader('Content-Type', 'application/pdf');
     res.setHeader('Content-Disposition', `inline; filename="${row.id}.pdf"`);
     res.setHeader('Cache-Control', 'private, max-age=3600');
-    res.sendFile(full);
+    res.sendFile(full, { dotfiles: 'allow' });
   });
 
   app.get('/api/books/:id/chapters/:index', (req, res) => {
@@ -909,7 +909,7 @@ export function createApp(options: AppOptions): AppContext {
     }
     res.setHeader('Content-Type', mime);
     res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
-    res.sendFile(full);
+    res.sendFile(full, { dotfiles: 'allow' });
   });
 
   // Bookmarks --------------------------------------------------------------------

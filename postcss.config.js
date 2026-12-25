@@ -36,7 +36,7 @@ function legacyPlugin() {
       // Pass 1: what display / direction does each selector ever use?
       const info = new Map();
       root.walkRules((rule) => {
-        const entry = info.get(rule.selector) ?? { flex: false, grid: false, column: false };
+        const entry = info.get(rule.selector) ?? { flex: false, grid: false, column: false, wrap: false };
         rule.walkDecls((decl) => {
           if (decl.parent !== rule) return;
           const value = decl.value.trim();
@@ -45,6 +45,7 @@ function legacyPlugin() {
             if (/^(inline-)?grid$/.test(value)) entry.grid = true;
           }
           if (decl.prop === 'flex-direction' && value.startsWith('column')) entry.column = true;
+          if (decl.prop === 'flex-wrap' && value.startsWith('wrap')) entry.wrap = true;
         });
         info.set(rule.selector, entry);
       });
@@ -61,6 +62,9 @@ function legacyPlugin() {
         let marginTopAuto = false;
         let ratio = null;
         let hasHeight = false;
+        let displayDecl = null;
+        let placeCenterDecl = null;
+        let hasGridTemplate = false;
 
         rule.each((decl) => {
           if (decl.type !== 'decl') return;
@@ -88,6 +92,27 @@ function legacyPlugin() {
             if (m) ratio = Number(m[2] ?? 1) / Number(m[1]);
           } else if (decl.prop === 'height' || decl.prop === 'min-height') {
             hasHeight = true;
+          } else if (decl.prop === 'display') {
+            displayDecl = decl;
+          } else if (decl.prop === 'place-items' && value === 'center') {
+            placeCenterDecl = decl;
+          } else if (decl.prop.startsWith('grid-template')) {
+            hasGridTemplate = true;
+          }
+
+          // inset -> top/right/bottom/left fallback (Chromium < 87).
+          if (decl.prop === 'inset' && !decl.__legacyDone) {
+            const p = splitTop(value);
+            const top = p[0];
+            const right = p.length >= 2 ? p[1] : p[0];
+            const bottom = p.length >= 3 ? p[2] : p[0];
+            const left = p.length === 4 ? p[3] : right;
+            for (const [k, v] of [['top', top], ['right', right], ['bottom', bottom], ['left', left]]) {
+              const fb = decl.clone({ prop: k, value: v });
+              fb.__legacyDone = true;
+              rule.insertBefore(decl, fb);
+            }
+            decl.__legacyDone = true;
           }
 
           // dvh -> vh fallback right before the dvh declaration.
@@ -104,7 +129,17 @@ function legacyPlugin() {
           }
         });
 
-        if (entry && entry.flex && !entry.grid && safeSelectors.length) {
+        // Chromium < 79 fails to center SVG children inside <button> with display: grid; place-items: center.
+        if (displayDecl && placeCenterDecl && !hasGridTemplate && /^(inline-)?grid$/.test(displayDecl.value.trim())) {
+          const isInline = displayDecl.value.trim().startsWith('inline-');
+          displayDecl.value = isInline ? 'inline-flex' : 'flex';
+          placeCenterDecl.prop = 'align-items';
+          placeCenterDecl.value = 'center';
+          const jc = placeCenterDecl.clone({ prop: 'justify-content', value: 'center' });
+          rule.insertAfter(placeCenterDecl, jc);
+        }
+
+        if (entry && entry.flex && !entry.grid && !entry.wrap && safeSelectors.length) {
           const base = safeSelectors.map((s) => `.no-flex-gap ${s} > * + *`).join(', ');
           if (entry.column) {
             if (rowGap && !isZero(rowGap)) additions.push([rule, base, 'margin-top', rowGap]);
