@@ -20,6 +20,7 @@ import {
   ChevronRight,
   CloudCheck,
   CloudOff,
+  Copy,
   ListTree,
   LoaderCircle,
   Maximize2,
@@ -28,21 +29,30 @@ import {
   RotateCcw,
   Search,
   Settings2,
+  Sparkles,
+  Trash2,
   X,
 } from 'lucide-react';
-import type {
-  Book,
-  BookDetail,
-  Chapter,
-  FontFamilyKey,
-  SearchResult,
-  SyncEvent,
+import {
+  HIGHLIGHT_COLORS,
+  type Book,
+  type BookDetail,
+  type Chapter,
+  type FontFamilyKey,
+  type HighlightColor,
+  type Note,
+  type SearchResult,
+  type SyncEvent,
 } from '../../shared/types';
 import { ApiError, api } from '../api';
+import { readAiConfig } from '../cache/aiConfig';
+import { getCachedChapter, prefetchChapter, putCachedChapter } from '../cache/chapterCache';
 import { hydrateChapterImages } from '../cache/localStore';
-import { useApp } from '../context/AppContext';
+import { isNativeApp, setNativeBrightness } from '../nativeBridge';
+import { useApp, useSyncEvent } from '../context/AppContext';
 import { cn, formatPercent, isTypingTarget, localDay } from '../utils';
 import { BookmarksPanel, type ReaderLocation } from './BookmarksPanel';
+import { applyChapterHighlights } from './highlights';
 import { readDirtyLocalProgress } from './progressCache';
 import { ReaderSettingsPanel } from './ReaderSettingsPanel';
 import { useProgressSaver, type SaveState } from './useProgressSaver';
@@ -56,7 +66,7 @@ const FONT_STACKS: Record<FontFamilyKey, string> = {
   kai: '"LXGW WenKai", "Kaiti SC", "STKaiti", "KaiTi", "FangSong", "Noto Serif SC", serif',
 };
 
-type DrawerMode = 'toc' | 'search' | 'notes' | null;
+type DrawerMode = 'toc' | 'search' | 'notes' | 'ai' | null;
 
 function clamp01(value: number): number {
   if (!Number.isFinite(value)) return 0;
@@ -366,11 +376,68 @@ export function FlowReader({ book }: { book: BookDetail }) {
 
   const windowRef = useRef<HTMLDivElement>(null);
   const contentRef = useRef<HTMLDivElement>(null);
+  const scrollContentRef = useRef<HTMLElement>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
   const programmaticUntilRef = useRef(0);
   const lastUiTickRef = useRef(0);
   const initialSavedRef = useRef(false);
   const pendingAnchorRef = useRef<string | null>(null);
+
+  // Notes & inline highlights state
+  const [bookNotes, setBookNotes] = useState<Note[]>([]);
+  const [selectionBar, setSelectionBar] = useState<{
+    quote: string;
+    x: number;
+    y: number;
+    noteMode: boolean;
+    color: HighlightColor;
+    draft: string;
+    saving: boolean;
+  } | null>(null);
+  const [activeHighlight, setActiveHighlight] = useState<{
+    note: Note;
+    x: number;
+    y: number;
+    editing: boolean;
+    draft: string;
+    busy: boolean;
+  } | null>(null);
+  const [syncBanner, setSyncBanner] = useState<{
+    mode: 'prompt' | 'undo';
+    targetChapter: number;
+    targetFraction: number;
+    finished: boolean;
+    label: string;
+  } | null>(null);
+  const [aiConfig] = useState(() => readAiConfig());
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiReply, setAiReply] = useState('');
+  const [aiError, setAiError] = useState<string | null>(null);
+  const [aiQuestion, setAiQuestion] = useState('');
+  const brightnessTouchRef = useRef<{ startY: number; startLevel: number } | null>(null);
+  const brightnessLevelRef = useRef(0.5);
+
+  const loadBookNotes = useCallback(async () => {
+    try {
+      const res = await api.listNotes(book.id);
+      setBookNotes(res.notes);
+    } catch {
+      // Offline or transient error: keep existing highlights.
+    }
+  }, [book.id]);
+
+  useEffect(() => {
+    void loadBookNotes();
+  }, [loadBookNotes]);
+
+  useSyncEvent((event) => {
+    if (
+      event.type === 'notes.updated' &&
+      ((event.payload.bookId as string | undefined) ?? event.bookId) === book.id
+    ) {
+      void loadBookNotes();
+    }
+  });
 
   useWakeLock(prefs.keepScreenAwake);
 
@@ -383,7 +450,7 @@ export function FlowReader({ book }: { book: BookDetail }) {
   );
 
   // ---------------------------------------------------------------------------
-  // Chapter loading
+  // Chapter loading (IndexedDB offline-first + background prefetch)
   // ---------------------------------------------------------------------------
   useEffect(() => {
     const seq = ++requestSeqRef.current;
@@ -391,6 +458,8 @@ export function FlowReader({ book }: { book: BookDetail }) {
     setLoadingChapter(true);
     setChapterError(null);
     setChapter(null);
+    setSelectionBar(null);
+    setActiveHighlight(null);
     setCompleted(false);
     completedRef.current = false;
     pageIndexRef.current = 0;
@@ -398,27 +467,55 @@ export function FlowReader({ book }: { book: BookDetail }) {
     const resetLayout = { ...layoutRef.current, total: 1 };
     layoutRef.current = resetLayout;
     setLayout(resetLayout);
-    api
-      .getChapter(book.id, chapterIndex)
-      .then(async ({ chapter: loaded }) => {
+
+    const mountChapter = async (loaded: Chapter) => {
+      if (cancelled || seq !== requestSeqRef.current) return;
+      const html = await hydrateChapterImages(loaded.html).catch(() => loaded.html);
+      if (cancelled || seq !== requestSeqRef.current) return;
+      setChapter({ ...loaded, html });
+      setLoadingChapter(false);
+      // Warm the next 2 chapters quietly in IndexedDB for instant page turns and offline reading.
+      if (chapterIndex + 1 < total) void prefetchChapter(book.id, chapterIndex + 1);
+      if (chapterIndex + 2 < total) void prefetchChapter(book.id, chapterIndex + 2);
+    };
+
+    void (async () => {
+      const cached = await getCachedChapter(book.id, chapterIndex);
+      if (cancelled || seq !== requestSeqRef.current) return;
+      if (cached) {
+        await mountChapter(cached);
+        return;
+      }
+      try {
+        const { chapter: loaded } = await api.getChapter(book.id, chapterIndex);
         if (cancelled || seq !== requestSeqRef.current) return;
-        // Swap illustrations that already live in IndexedDB for instant blob
-        // URLs before the chapter is mounted, so opening a book again doesn't
-        // re-download (or flash) its images.
-        const html = await hydrateChapterImages(loaded.html).catch(() => loaded.html);
-        if (cancelled || seq !== requestSeqRef.current) return;
-        setChapter({ ...loaded, html });
-        setLoadingChapter(false);
-      })
-      .catch((err) => {
+        void putCachedChapter(loaded);
+        await mountChapter(loaded);
+      } catch (err) {
         if (cancelled || seq !== requestSeqRef.current) return;
         setChapterError(err instanceof Error ? err.message : '章节加载失败');
         setLoadingChapter(false);
-      });
+      }
+    })();
+
     return () => {
       cancelled = true;
     };
-  }, [book.id, chapterIndex, reloadKey]);
+  }, [book.id, chapterIndex, reloadKey, total]);
+
+  // Apply persistent inline highlights whenever chapter content or chapter notes update.
+  const chapterNotes = useMemo(
+    () => bookNotes.filter((n) => n.chapterIndex === chapterIndex && n.quote.trim().length >= 2),
+    [bookNotes, chapterIndex],
+  );
+
+  useEffect(() => {
+    if (!chapter) return;
+    const root = prefs.readingMode === 'paged' ? contentRef.current : scrollContentRef.current;
+    const body = root?.querySelector<HTMLElement>('.chapter-body');
+    if (!body) return;
+    applyChapterHighlights(body, chapterNotes);
+  }, [chapter, chapterNotes, prefs.readingMode]);
 
   // Record that the book was opened (and preserve location from deep links).
   useEffect(() => {
@@ -609,18 +706,37 @@ export function FlowReader({ book }: { book: BookDetail }) {
         targetChapter === chapterIndexRef.current &&
         Math.abs(targetFraction - currentFractionRef.current) < 0.003;
       if (samePosition && !(remote.status === 'finished' && !completedRef.current)) return;
+      const locationText =
+        remote.status === 'finished' ? '已读完' : `第 ${targetChapter + 1} 章 · ${formatPercent(remote.progress)}`;
+      if (prefs.syncFollowMode === 'prompt') {
+        setSyncBanner({
+          mode: 'prompt',
+          targetChapter,
+          targetFraction,
+          finished: remote.status === 'finished' && targetChapter === total - 1,
+          label: `其他设备已读至 ${locationText}`,
+        });
+        return;
+      }
+      const prevChapter = chapterIndexRef.current;
+      const prevFraction = currentFractionRef.current;
       loadLocationRef.current(targetChapter, targetFraction, { save: false });
       if (remote.status === 'finished' && targetChapter === total - 1) {
         completedRef.current = true;
         setCompleted(true);
       }
-      const locationText =
-        remote.status === 'finished' ? '已读完' : `第 ${targetChapter + 1} 章 · ${formatPercent(remote.progress)}`;
+      setSyncBanner({
+        mode: 'undo',
+        targetChapter: prevChapter,
+        targetFraction: prevFraction,
+        finished: false,
+        label: `已跟随其他设备跳转至 ${locationText}`,
+      });
       toast(`已同步其他设备的进度：${locationText}`, 'info');
     };
     window.addEventListener('goread:sync', onSync);
     return () => window.removeEventListener('goread:sync', onSync);
-  }, [book.id, cancelPendingSave, deviceId, markSynced, navigate, toast, total]);
+  }, [book.id, cancelPendingSave, deviceId, markSynced, navigate, prefs.syncFollowMode, toast, total]);
 
   // After a dropped SSE connection, reconcile against the authoritative server
   // position once. Unsynced local input wins: flush it instead of rolling back.
@@ -873,7 +989,23 @@ export function FlowReader({ book }: { book: BookDetail }) {
       }
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    const onVolumeKey = (event: Event) => {
+      const dir = (event as CustomEvent<{ direction?: 'prev' | 'next' }>).detail?.direction;
+      if (!dir || settingsOpenRef.current || drawerRef.current || completedRef.current) return;
+      const actions = actionsRef.current;
+      if (prefs.readingMode === 'paged') {
+        if (dir === 'next') actions.nextReadingPage();
+        else actions.prevReadingPage();
+      } else {
+        if (dir === 'next') actions.scrollByPage(1);
+        else actions.scrollByPage(-1);
+      }
+    };
+    window.addEventListener('goread:volume-key', onVolumeKey);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('goread:volume-key', onVolumeKey);
+    };
   }, [prefs.readingMode]);
 
   useEffect(() => {
@@ -956,6 +1088,26 @@ export function FlowReader({ book }: { book: BookDetail }) {
 
   const handleContentClick = (event: ReactMouseEvent<HTMLDivElement>) => {
     const target = event.target as HTMLElement;
+    const hlMark = target.closest<HTMLElement>('mark.goread-hl[data-note-id]');
+    if (hlMark) {
+      const noteId = hlMark.dataset.noteId;
+      const found = bookNotes.find((item) => item.id === noteId);
+      if (found) {
+        event.preventDefault();
+        event.stopPropagation();
+        const rect = hlMark.getBoundingClientRect();
+        setSelectionBar(null);
+        setActiveHighlight({
+          note: found,
+          x: Math.min(window.innerWidth - 160, Math.max(160, rect.left + rect.width / 2)),
+          y: Math.max(76, rect.top - 10),
+          editing: false,
+          draft: found.content,
+          busy: false,
+        });
+        return;
+      }
+    }
     const anchor = target.closest('a');
     if (!anchor) return;
     const href = anchor.getAttribute('href') ?? '';
@@ -986,8 +1138,127 @@ export function FlowReader({ book }: { book: BookDetail }) {
     }
   };
 
+  const handleTextSelection = useCallback(() => {
+    const sel = window.getSelection();
+    if (!sel || sel.isCollapsed) {
+      setSelectionBar((prev) => (prev?.noteMode ? prev : null));
+      return;
+    }
+    const text = sel.toString().replace(/\s+/g, ' ').trim();
+    if (text.length < 2 || text.length > 800) {
+      setSelectionBar(null);
+      return;
+    }
+    const range = sel.rangeCount > 0 ? sel.getRangeAt(0) : null;
+    if (!range) return;
+    const container = range.commonAncestorContainer;
+    const el = container.nodeType === Node.ELEMENT_NODE ? (container as Element) : container.parentElement;
+    if (!el?.closest('.chapter-body')) return;
+    const rect = range.getBoundingClientRect();
+    if (!rect.width && !rect.height) return;
+    setActiveHighlight(null);
+    setSelectionBar({
+      quote: text,
+      x: Math.min(window.innerWidth - 150, Math.max(150, rect.left + rect.width / 2)),
+      y: Math.max(72, rect.top - 10),
+      noteMode: false,
+      color: 'amber',
+      draft: '',
+      saving: false,
+    });
+  }, []);
+
+  const createHighlight = async (color: HighlightColor, content = '') => {
+    if (!selectionBar) return;
+    setSelectionBar((prev) => (prev ? { ...prev, saving: true } : null));
+    try {
+      const { note } = await api.addNote(book.id, {
+        chapterIndex: chapterIndexRef.current,
+        fraction: Number(currentFractionRef.current.toFixed(4)),
+        pageNumber: 0,
+        chapterTitle: chapter?.title || chapterMeta?.title || `第 ${chapterIndexRef.current + 1} 章`,
+        quote: selectionBar.quote,
+        content: content.trim(),
+        color,
+      });
+      setBookNotes((prev) => [note, ...prev.filter((n) => n.id !== note.id)]);
+      window.getSelection()?.removeAllRanges();
+      setSelectionBar(null);
+      toast(content.trim() ? '已高亮并保存笔记' : '已添加高亮', 'success');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '保存高亮失败', 'error');
+      setSelectionBar((prev) => (prev ? { ...prev, saving: false } : null));
+    }
+  };
+
+  const updateActiveHighlight = async (patch: { color?: HighlightColor; content?: string }) => {
+    if (!activeHighlight) return;
+    setActiveHighlight((prev) => (prev ? { ...prev, busy: true } : null));
+    try {
+      const { note } = await api.updateNote(activeHighlight.note.id, patch);
+      setBookNotes((prev) => prev.map((n) => (n.id === note.id ? note : n)));
+      setActiveHighlight((prev) => (prev ? { ...prev, note, editing: false, draft: note.content, busy: false } : null));
+      toast('高亮笔记已更新', 'success');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '更新失败', 'error');
+      setActiveHighlight((prev) => (prev ? { ...prev, busy: false } : null));
+    }
+  };
+
+  const deleteActiveHighlight = async () => {
+    if (!activeHighlight) return;
+    setActiveHighlight((prev) => (prev ? { ...prev, busy: true } : null));
+    try {
+      const targetId = activeHighlight.note.id;
+      await api.deleteNote(targetId);
+      setBookNotes((prev) => prev.filter((n) => n.id !== targetId));
+      setActiveHighlight(null);
+      toast('已移除高亮', 'success');
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '删除失败', 'error');
+      setActiveHighlight((prev) => (prev ? { ...prev, busy: false } : null));
+    }
+  };
+
+  const runAiAssist = async (mode: 'recap' | 'explain' | 'ask', opts: { selection?: string; question?: string } = {}) => {
+    if (!aiConfig.enabled) {
+      toast('请先在「设置」中开启并配置 AI 伴读', 'info');
+      return;
+    }
+    setDrawer('ai');
+    setSettingsOpen(false);
+    setAiBusy(true);
+    setAiError(null);
+    setAiReply('');
+    try {
+      const res = await api.aiAssist({
+        baseUrl: aiConfig.baseUrl,
+        apiKey: aiConfig.apiKey,
+        model: aiConfig.model,
+        mode,
+        bookId: book.id,
+        chapterIndex: chapterIndexRef.current,
+        selection: opts.selection,
+        question: opts.question,
+      });
+      setAiReply(res.reply);
+    } catch (err) {
+      setAiError(err instanceof Error ? err.message : 'AI 伴读请求失败');
+    } finally {
+      setAiBusy(false);
+    }
+  };
+
   const panelHeader =
-    drawer === 'toc' ? '目录' : drawer === 'search' ? '全书搜索' : drawer === 'notes' ? '书签与笔记' : '';
+    drawer === 'toc'
+      ? '目录'
+      : drawer === 'search'
+        ? '全书搜索'
+        : drawer === 'notes'
+          ? '书签与笔记'
+          : drawer === 'ai'
+            ? '灯下伴读 · 防剧透'
+            : '';
 
   const goToBookDetail = () => navigate(`/book/${book.id}`);
 
@@ -1012,6 +1283,20 @@ export function FlowReader({ book }: { book: BookDetail }) {
         </div>
         <div className="reader-header-right">
           <SaveBadge state={syncState} />
+          {aiConfig.enabled && (
+            <button
+              type="button"
+              className={cn('reader-icon-btn', drawer === 'ai' && 'is-active')}
+              onClick={() => {
+                setSettingsOpen(false);
+                setDrawer((prev) => (prev === 'ai' ? null : 'ai'));
+              }}
+              title="灯下伴读（防剧透 AI）"
+              aria-label="灯下伴读"
+            >
+              <Sparkles size={19} />
+            </button>
+          )}
           {total > 1 && (
             <button
               type="button"
@@ -1074,7 +1359,80 @@ export function FlowReader({ book }: { book: BookDetail }) {
         </div>
       </header>
 
-      <main className={cn('reader-main', prefs.readingMode === 'paged' ? 'is-paged' : 'is-scroll')}>
+      <main
+        className={cn('reader-main', prefs.readingMode === 'paged' ? 'is-paged' : 'is-scroll')}
+        onTouchStart={(event) => {
+          if (!isNativeApp() || event.touches.length !== 1) return;
+          const touch = event.touches[0];
+          if (touch.clientX <= 42) {
+            brightnessTouchRef.current = { startY: touch.clientY, startLevel: brightnessLevelRef.current };
+          }
+        }}
+        onTouchMove={(event) => {
+          if (!brightnessTouchRef.current || event.touches.length !== 1) return;
+          const deltaY = brightnessTouchRef.current.startY - event.touches[0].clientY;
+          if (Math.abs(deltaY) < 12) return;
+          const next = Math.min(1, Math.max(0.05, brightnessTouchRef.current.startLevel + deltaY / 320));
+          brightnessLevelRef.current = next;
+          setNativeBrightness(next);
+        }}
+        onTouchEnd={() => {
+          brightnessTouchRef.current = null;
+        }}
+      >
+        {syncBanner && (
+          <div className="sync-conflict-banner" role="status">
+            <span>{syncBanner.label}</span>
+            <div className="sync-conflict-actions">
+              {syncBanner.mode === 'prompt' ? (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => {
+                      loadLocation(syncBanner.targetChapter, syncBanner.targetFraction, { save: false });
+                      if (syncBanner.finished) {
+                        completedRef.current = true;
+                        setCompleted(true);
+                      }
+                      setSyncBanner(null);
+                    }}
+                  >
+                    跳转
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => setSyncBanner(null)}
+                  >
+                    留在当前页
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => {
+                      loadLocation(syncBanner.targetChapter, syncBanner.targetFraction, { save: true });
+                      setSyncBanner(null);
+                    }}
+                  >
+                    回到原位
+                  </button>
+                  <button
+                    type="button"
+                    className="selection-popover-close"
+                    onClick={() => setSyncBanner(null)}
+                    aria-label="关闭提示"
+                  >
+                    <X size={13} />
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        )}
         {loadingChapter ? (
           <div className="reader-loading">
             <div className="reader-loading-title skeleton" />
@@ -1119,6 +1477,8 @@ export function FlowReader({ book }: { book: BookDetail }) {
                     <div
                       className="chapter-body"
                       onClick={handleContentClick}
+                      onMouseUp={handleTextSelection}
+                      onTouchEnd={() => window.setTimeout(handleTextSelection, 120)}
                       dangerouslySetInnerHTML={{ __html: chapter.html }}
                     />
                   </article>
@@ -1145,11 +1505,13 @@ export function FlowReader({ book }: { book: BookDetail }) {
             </div>
           ) : (
             <div className="scroll-viewport" ref={scrollRef} onScroll={handleScroll}>
-              <article className="scroll-content chapter-prose">
+              <article className="scroll-content chapter-prose" ref={scrollContentRef}>
                 <ChapterHeading chapter={chapter} index={chapterIndex} total={total} />
                 <div
                   className="chapter-body"
                   onClick={handleContentClick}
+                  onMouseUp={handleTextSelection}
+                  onTouchEnd={() => window.setTimeout(handleTextSelection, 120)}
                   dangerouslySetInnerHTML={{ __html: chapter.html }}
                 />
                 <div className="chapter-end-mark">
@@ -1290,6 +1652,46 @@ export function FlowReader({ book }: { book: BookDetail }) {
                   }}
                 />
               )}
+              {drawer === 'ai' && (
+                <div className="ai-drawer-panel">
+                  <div className="ai-drawer-actions">
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      disabled={aiBusy}
+                      onClick={() => void runAiAssist('recap')}
+                    >
+                      <Sparkles size={14} /> 防剧透回顾前情（截至第 {chapterIndex + 1} 章）
+                    </button>
+                  </div>
+                  <form
+                    className="ai-ask-form"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      const q = aiQuestion.trim();
+                      if (!q || aiBusy) return;
+                      void runAiAssist('ask', { question: q });
+                    }}
+                  >
+                    <input
+                      className="input"
+                      placeholder="问一个关于已读内容的问题…"
+                      value={aiQuestion}
+                      onChange={(event) => setAiQuestion(event.target.value)}
+                    />
+                    <button type="submit" className="btn btn-secondary btn-sm" disabled={aiBusy || !aiQuestion.trim()}>
+                      提问
+                    </button>
+                  </form>
+                  {aiBusy && (
+                    <div className="ai-status">
+                      <LoaderCircle size={15} className="spin" /> 正在结合前 {chapterIndex + 1} 章内容思考…
+                    </div>
+                  )}
+                  {aiError && <div className="form-error">{aiError}</div>}
+                  {aiReply && <div className="ai-reply-box">{aiReply}</div>}
+                </div>
+              )}
             </div>
           </aside>
         </>
@@ -1300,6 +1702,201 @@ export function FlowReader({ book }: { book: BookDetail }) {
           <div className="reader-settings-backdrop" onMouseDown={() => setSettingsOpen(false)} />
           <ReaderSettingsPanel onClose={() => setSettingsOpen(false)} />
         </>
+      )}
+
+      {selectionBar && (
+        <div
+          className="reader-float-popover selection-popover"
+          style={{ left: `${selectionBar.x}px`, top: `${selectionBar.y}px` }}
+          onMouseDown={(event) => {
+            if (!(event.target as HTMLElement).closest('textarea, input')) event.preventDefault();
+          }}
+        >
+          <div className="selection-popover-bar">
+            <div className="hl-color-dots" role="group" aria-label="选择高亮颜色">
+              {HIGHLIGHT_COLORS.map((color) => (
+                <button
+                  key={color}
+                  type="button"
+                  disabled={selectionBar.saving}
+                  className={cn('hl-dot', `hl-dot-${color}`, selectionBar.color === color && 'is-active')}
+                  title={`高亮（${color}）`}
+                  aria-label={`高亮颜色 ${color}`}
+                  onClick={() => {
+                    if (selectionBar.noteMode) {
+                      setSelectionBar((prev) => (prev ? { ...prev, color } : null));
+                    } else {
+                      void createHighlight(color, '');
+                    }
+                  }}
+                />
+              ))}
+            </div>
+            <span className="selection-popover-sep" />
+            <button
+              type="button"
+              className="selection-popover-btn"
+              onClick={() => setSelectionBar((prev) => (prev ? { ...prev, noteMode: !prev.noteMode } : null))}
+            >
+              <NotebookPen size={14} />
+              <span>笔记</span>
+            </button>
+            <button
+              type="button"
+              className="selection-popover-btn"
+              onClick={() => {
+                void navigator.clipboard?.writeText(selectionBar.quote).then(
+                  () => toast('已复制选中文字', 'success'),
+                  () => toast('复制失败', 'error'),
+                );
+                setSelectionBar(null);
+              }}
+            >
+              <Copy size={14} />
+              <span>复制</span>
+            </button>
+            {aiConfig.enabled && (
+              <button
+                type="button"
+                className="selection-popover-btn"
+                onClick={() => {
+                  const q = selectionBar.quote;
+                  setSelectionBar(null);
+                  void runAiAssist('explain', { selection: q });
+                }}
+              >
+                <Sparkles size={14} />
+                <span>AI 解释</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="selection-popover-close"
+              onClick={() => setSelectionBar(null)}
+              aria-label="关闭工具栏"
+            >
+              <X size={13} />
+            </button>
+          </div>
+          {selectionBar.noteMode && (
+            <div className="selection-note-box">
+              <textarea
+                rows={3}
+                autoFocus
+                placeholder="写下此刻的想法…"
+                value={selectionBar.draft}
+                onChange={(event) =>
+                  setSelectionBar((prev) => (prev ? { ...prev, draft: event.target.value } : null))
+                }
+              />
+              <div className="selection-note-actions">
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setSelectionBar(null)}
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={selectionBar.saving}
+                  onClick={() => void createHighlight(selectionBar.color, selectionBar.draft)}
+                >
+                  {selectionBar.saving ? '保存中…' : '保存'}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {activeHighlight && (
+        <div
+          className="reader-float-popover highlight-popover"
+          style={{ left: `${activeHighlight.x}px`, top: `${activeHighlight.y}px` }}
+        >
+          <div className="selection-popover-bar">
+            <div className="hl-color-dots" role="group" aria-label="切换高亮颜色">
+              {HIGHLIGHT_COLORS.map((color) => (
+                <button
+                  key={color}
+                  type="button"
+                  disabled={activeHighlight.busy}
+                  className={cn(
+                    'hl-dot',
+                    `hl-dot-${color}`,
+                    (activeHighlight.note.color ?? 'amber') === color && 'is-active',
+                  )}
+                  aria-label={`切换高亮颜色 ${color}`}
+                  onClick={() => void updateActiveHighlight({ color })}
+                />
+              ))}
+            </div>
+            <span className="selection-popover-sep" />
+            <button
+              type="button"
+              className="selection-popover-btn"
+              onClick={() =>
+                setActiveHighlight((prev) => (prev ? { ...prev, editing: !prev.editing } : null))
+              }
+            >
+              <NotebookPen size={14} />
+              <span>{activeHighlight.note.content ? '编辑' : '加笔记'}</span>
+            </button>
+            <button
+              type="button"
+              className="selection-popover-btn is-danger"
+              disabled={activeHighlight.busy}
+              onClick={() => void deleteActiveHighlight()}
+              aria-label="删除高亮"
+            >
+              <Trash2 size={14} />
+            </button>
+            <button
+              type="button"
+              className="selection-popover-close"
+              onClick={() => setActiveHighlight(null)}
+              aria-label="关闭"
+            >
+              <X size={13} />
+            </button>
+          </div>
+          {activeHighlight.editing ? (
+            <div className="selection-note-box">
+              <textarea
+                rows={3}
+                autoFocus
+                placeholder="写下你的想法…"
+                value={activeHighlight.draft}
+                onChange={(event) =>
+                  setActiveHighlight((prev) => (prev ? { ...prev, draft: event.target.value } : null))
+                }
+              />
+              <div className="selection-note-actions">
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() =>
+                    setActiveHighlight((prev) => (prev ? { ...prev, editing: false } : null))
+                  }
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={activeHighlight.busy}
+                  onClick={() => void updateActiveHighlight({ content: activeHighlight.draft })}
+                >
+                  保存
+                </button>
+              </div>
+            </div>
+          ) : activeHighlight.note.content ? (
+            <p className="highlight-popover-note">{activeHighlight.note.content}</p>
+          ) : null}
+        </div>
       )}
 
       {completed && (

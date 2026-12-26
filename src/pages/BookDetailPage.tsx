@@ -8,7 +8,9 @@ import {
   CalendarDays,
   Camera,
   CheckCircle2,
+  CloudDownload,
   FileText,
+  LoaderCircle,
   Pencil,
   Quote,
   StickyNote,
@@ -17,6 +19,7 @@ import {
 } from 'lucide-react';
 import type { Book, BookDetail, Bookmark as BookmarkType, Note, ReadingStatus } from '../../shared/types';
 import { ApiError, api } from '../api';
+import { downloadBookOffline, evictBookChapters, getCachedChapterCount } from '../cache/chapterCache';
 import { BookCover } from '../components/BookCover';
 import { ConfirmDialog, Modal } from '../components/Modal';
 import { GlobalSpinner } from '../components/Layout';
@@ -50,6 +53,9 @@ export function BookDetailPage() {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [coverBusy, setCoverBusy] = useState(false);
+  const [cachedChapters, setCachedChapters] = useState(0);
+  const [cachingOffline, setCachingOffline] = useState(false);
+  const offlineAbortRef = useRef<AbortController | null>(null);
   const coverInputRef = useRef<HTMLInputElement>(null);
 
   const loadBook = useCallback(async () => {
@@ -78,7 +84,11 @@ export function BookDetailPage() {
   useEffect(() => {
     void loadBook();
     void loadCollections();
-  }, [loadBook, loadCollections]);
+    void getCachedChapterCount(id).then(setCachedChapters).catch(() => undefined);
+    return () => {
+      offlineAbortRef.current?.abort();
+    };
+  }, [id, loadBook, loadCollections]);
 
   useSyncEvent((event) => {
     if (event.bookId !== id && (event.payload.bookId as string | undefined) !== id) return;
@@ -115,6 +125,40 @@ export function BookDetailPage() {
   const readBook = () => {
     if (!book) return;
     navigate(`/read/${book.id}`);
+  };
+
+  const handleOfflineToggle = async () => {
+    if (!book || book.format === 'pdf') return;
+    if (cachingOffline) {
+      offlineAbortRef.current?.abort();
+      setCachingOffline(false);
+      toast('已暂停离线缓存', 'info');
+      return;
+    }
+    if (book.chaptersCount > 0 && cachedChapters >= book.chaptersCount) {
+      await evictBookChapters(book.id);
+      setCachedChapters(0);
+      toast('已清理本书离线缓存', 'info');
+      return;
+    }
+    const controller = new AbortController();
+    offlineAbortRef.current = controller;
+    setCachingOffline(true);
+    try {
+      const result = await downloadBookOffline(
+        book,
+        (done) => setCachedChapters(done),
+        controller.signal,
+      );
+      if (!controller.signal.aborted) {
+        toast(`已缓存全部 ${result.cached} 章，断网也可阅读`, 'success');
+      }
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '离线缓存失败，请稍后重试', 'error');
+    } finally {
+      setCachingOffline(false);
+      offlineAbortRef.current = null;
+    }
   };
 
   const handleCoverUpload = async (file: File | undefined) => {
@@ -244,6 +288,9 @@ export function BookDetailPage() {
               <span>{STATUS_LABELS[book.status]}</span>
             </span>
             <span className="detail-fact-chip">{formatBytes(book.fileSize)}</span>
+            {(book.tags ?? []).map((tag) => (
+              <span key={tag} className="detail-tag-chip">#{tag}</span>
+            ))}
           </div>
           <h1 className="detail-title">{book.title}</h1>
           <p className="detail-author">
@@ -282,6 +329,34 @@ export function BookDetailPage() {
               <Pencil size={16} />
               <span>编辑信息</span>
             </button>
+            {!isPdf && book.chaptersCount > 0 && (
+              <button
+                type="button"
+                className={cn(
+                  'btn btn-secondary btn-lg',
+                  cachedChapters >= book.chaptersCount && !cachingOffline && 'is-cached',
+                )}
+                onClick={() => void handleOfflineToggle()}
+                title={cachedChapters >= book.chaptersCount ? '点击清理本书离线缓存' : '缓存全部章节以便离线阅读'}
+              >
+                {cachingOffline ? (
+                  <LoaderCircle size={16} className="spin" />
+                ) : cachedChapters >= book.chaptersCount ? (
+                  <CheckCircle2 size={16} />
+                ) : (
+                  <CloudDownload size={16} />
+                )}
+                <span>
+                  {cachingOffline
+                    ? `缓存中 ${cachedChapters}/${book.chaptersCount}`
+                    : cachedChapters >= book.chaptersCount
+                      ? '已离线缓存'
+                      : cachedChapters > 0
+                        ? `离线缓存 (${cachedChapters}/${book.chaptersCount})`
+                        : '离线缓存'}
+                </span>
+              </button>
+            )}
             <button
               type="button"
               className="btn btn-ghost-danger btn-lg"
@@ -481,6 +556,7 @@ function EditBookModal({
   const [title, setTitle] = useState(book.title);
   const [author, setAuthor] = useState(book.author);
   const [description, setDescription] = useState(book.description);
+  const [tagsText, setTagsText] = useState((book.tags ?? []).join('，'));
   const [status, setStatus] = useState<ReadingStatus>(book.status);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -490,6 +566,7 @@ function EditBookModal({
       setTitle(book.title);
       setAuthor(book.author);
       setDescription(book.description);
+      setTagsText((book.tags ?? []).join('，'));
       setStatus(book.status);
       setError(null);
       setBusy(false);
@@ -504,12 +581,21 @@ function EditBookModal({
     }
     setBusy(true);
     setError(null);
+    const parsedTags = Array.from(
+      new Set(
+        tagsText
+          .split(/[,，、;\s]+/)
+          .map((item) => item.trim().slice(0, 24))
+          .filter(Boolean),
+      ),
+    ).slice(0, 20);
     try {
       const { book: updated } = await api.updateBook(book.id, {
         title: title.trim(),
         author: author.trim(),
         description: description.trim(),
         status,
+        tags: parsedTags,
       });
       onSaved(updated);
     } catch (err) {
@@ -556,6 +642,16 @@ function EditBookModal({
             </select>
           </label>
         </div>
+        <label className="field">
+          <span className="field-label">标签 / 书单（用逗号或空格分隔）</span>
+          <input
+            className="input"
+            value={tagsText}
+            onChange={(event) => setTagsText(event.target.value)}
+            placeholder="例如：科幻，历史，在读清单"
+            maxLength={200}
+          />
+        </label>
         <label className="field">
           <span className="field-label">内容简介</span>
           <textarea

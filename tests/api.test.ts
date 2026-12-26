@@ -907,4 +907,88 @@ describe('Multi-device sync, progress, bookmarks, notes, preferences and stats',
     expect(badCover.status).toBe(413);
     expect(badCover.body.error).toBe('COVER_TOO_LARGE');
   });
+
+  it('supports tags, batch actions, color highlights, notes export, hot backup, global FTS5 search, and OPDS', async () => {
+    const upload = await client.upload({
+      buffer: Buffer.from('第一章 极光港\n极光在海面尽头亮起，守塔人翻开了航海日志。\n\n第二章 归航\n晨雾散去，船队驶入温暖的港湾。\n', 'utf8'),
+      name: '极光港日志.txt',
+      mime: 'text/plain',
+    });
+    expect(upload.status).toBe(201);
+    const bookId = upload.body.book.id as string;
+
+    // Tags via PATCH and batch
+    const tagged = await client.request(`/api/books/${bookId}`, {
+      method: 'PATCH',
+      body: { tags: ['航海', '短篇'] },
+    });
+    expect(tagged.status).toBe(200);
+    expect(tagged.body.book.tags).toEqual(['航海', '短篇']);
+
+    const batchTag = await client.request('/api/books/batch', {
+      method: 'POST',
+      body: { ids: [bookId], action: 'addTag', tag: '精选' },
+    });
+    expect(batchTag.status).toBe(200);
+    expect(batchTag.body.updated[0].tags).toContain('精选');
+
+    // Pure highlight (empty content, non-empty quote + color)
+    const hl = await client.request(`/api/books/${bookId}/notes`, {
+      method: 'POST',
+      body: {
+        chapterIndex: 0,
+        fraction: 0.1,
+        pageNumber: 0,
+        chapterTitle: '第一章 极光港',
+        quote: '极光在海面尽头亮起',
+        content: '',
+        color: 'sky',
+      },
+    });
+    expect(hl.status).toBe(201);
+    expect(hl.body.note.color).toBe('sky');
+    expect(hl.body.note.content).toBe('');
+
+    // Notes export (Markdown & JSON)
+    const mdRes = await fetch(`${test.base}/api/notes/export?format=md&bookId=${bookId}`);
+    expect(mdRes.status).toBe(200);
+    const mdText = await mdRes.text();
+    expect(mdText).toContain('极光港日志');
+    expect(mdText).toContain('极光在海面尽头亮起');
+
+    const jsonRes = await fetch(`${test.base}/api/notes/export?format=json&bookId=${bookId}`);
+    expect(jsonRes.status).toBe(200);
+    const jsonBody = (await jsonRes.json()) as { notes: unknown[] };
+    expect(jsonBody.notes.length).toBeGreaterThanOrEqual(1);
+
+    // Hot SQLite backup
+    const backupRes = await fetch(`${test.base}/api/backup/db`);
+    expect(backupRes.status).toBe(200);
+    const backupBuf = Buffer.from(await backupRes.arrayBuffer());
+    expect(backupBuf.subarray(0, 15).toString('utf8')).toBe('SQLite format 3');
+
+    // Global FTS5 search
+    const globalSearch = await client.request(`/api/search?q=${encodeURIComponent('航海日志')}`);
+    expect(globalSearch.status).toBe(200);
+    expect(globalSearch.body.results.some((r: { bookId: string }) => r.bookId === bookId)).toBe(true);
+
+    // OPDS 1.2 feeds
+    const opdsRoot = await fetch(`${test.base}/opds`);
+    expect(opdsRoot.status).toBe(200);
+    expect(await opdsRoot.text()).toContain('urn:goread:opds:root');
+
+    const opdsAll = await fetch(`${test.base}/opds/all`);
+    expect(opdsAll.status).toBe(200);
+    const opdsAllXml = await opdsAll.text();
+    expect(opdsAllXml).toContain('极光港日志');
+    expect(opdsAllXml).toContain(`/api/books/${bookId}/file`);
+
+    // Batch delete cleanup
+    const batchDel = await client.request('/api/books/batch', {
+      method: 'POST',
+      body: { ids: [bookId], action: 'delete' },
+    });
+    expect(batchDel.status).toBe(200);
+    expect(batchDel.body.deletedIds).toEqual([bookId]);
+  });
 });

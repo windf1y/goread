@@ -11,6 +11,8 @@ import {
   type Chapter,
   type ChapterMeta,
   type Device,
+  type GlobalSearchResult,
+  type HighlightColor,
   type LibraryStats,
   type Note,
   type Preferences,
@@ -48,6 +50,7 @@ export interface BookRow {
   added_at: string;
   updated_at: string;
   parser_version: number;
+  tags?: string;
 }
 
 interface ChapterRow {
@@ -82,6 +85,7 @@ interface NoteRow {
   chapter_title: string;
   quote: string;
   content: string;
+  color?: string;
   created_at: string;
   updated_at: string;
   b_title?: string;
@@ -120,6 +124,7 @@ export interface BookUpdateFields {
   author?: string;
   description?: string;
   status?: ReadingStatus;
+  tags?: string[];
 }
 
 export interface AuthConfigRecord {
@@ -200,6 +205,21 @@ function escapeLike(value: string): string {
   return value.replace(/[\\%_]/g, (c) => `\\${c}`);
 }
 
+function parseTagsJson(raw: string | undefined): string[] {
+  if (!raw) return [];
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item): item is string => typeof item === 'string')
+      .map((item) => item.trim())
+      .filter(Boolean)
+      .slice(0, 20);
+  } catch {
+    return [];
+  }
+}
+
 function rowToBook(row: BookRow): Book {
   return {
     id: row.id,
@@ -222,6 +242,7 @@ function rowToBook(row: BookRow): Book {
     pdfPage: Number(row.pdf_page),
     pdfPageCount: Number(row.pdf_page_count),
     status: row.status,
+    tags: parseTagsJson(row.tags),
     lastReadAt: row.last_read_at,
     addedAt: row.added_at,
     updatedAt: row.updated_at,
@@ -267,6 +288,7 @@ function rowToNote(row: NoteRow): Note {
     chapterTitle: row.chapter_title,
     quote: row.quote,
     content: row.content,
+    color: (row.color as HighlightColor) || 'amber',
     createdAt: row.created_at,
     updatedAt: row.updated_at,
   };
@@ -302,7 +324,8 @@ CREATE TABLE IF NOT EXISTS books (
   last_read_at TEXT,
   added_at TEXT NOT NULL,
   updated_at TEXT NOT NULL,
-  parser_version INTEGER NOT NULL DEFAULT 0
+  parser_version INTEGER NOT NULL DEFAULT 0,
+  tags TEXT NOT NULL DEFAULT '[]'
 );
 CREATE INDEX IF NOT EXISTS idx_books_last_read ON books(last_read_at);
 CREATE INDEX IF NOT EXISTS idx_books_added ON books(added_at);
@@ -338,6 +361,7 @@ CREATE TABLE IF NOT EXISTS notes (
   chapter_title TEXT NOT NULL DEFAULT '',
   quote TEXT NOT NULL DEFAULT '',
   content TEXT NOT NULL,
+  color TEXT NOT NULL DEFAULT 'amber',
   created_at TEXT NOT NULL,
   updated_at TEXT NOT NULL
 );
@@ -411,6 +435,7 @@ export class Store {
   readonly tmpDir: string;
   readonly dbPath: string;
   private readonly db: DatabaseSync;
+  private ftsAvailable = false;
 
   constructor(dataDir: string) {
     this.dataDir = path.resolve(dataDir);
@@ -429,6 +454,13 @@ export class Store {
     if (!bookColumns.some((column) => column.name === 'parser_version')) {
       this.db.exec('ALTER TABLE books ADD COLUMN parser_version INTEGER NOT NULL DEFAULT 0');
     }
+    if (!bookColumns.some((column) => column.name === 'tags')) {
+      this.db.exec("ALTER TABLE books ADD COLUMN tags TEXT NOT NULL DEFAULT '[]'");
+    }
+    const noteColumns = this.db.prepare('PRAGMA table_info(notes)').all() as unknown as { name: string }[];
+    if (!noteColumns.some((column) => column.name === 'color')) {
+      this.db.exec("ALTER TABLE notes ADD COLUMN color TEXT NOT NULL DEFAULT 'amber'");
+    }
     // Default preferences row.
     const existing = this.db.prepare('SELECT id FROM preferences WHERE id = 1').get();
     if (!existing) {
@@ -437,6 +469,33 @@ export class Store {
         .run(JSON.stringify(DEFAULT_PREFERENCES), nowIso());
     }
     this.migrateWeightedProgress();
+    this.initFts();
+  }
+
+  private initFts(): void {
+    try {
+      this.db.exec(
+        `CREATE VIRTUAL TABLE IF NOT EXISTS chapters_fts USING fts5(
+          book_id UNINDEXED,
+          idx UNINDEXED,
+          title,
+          text,
+          tokenize='trigram'
+        );`,
+      );
+      this.ftsAvailable = true;
+      const chapCount = Number(
+        (this.db.prepare('SELECT COUNT(*) AS c FROM chapters').get() as unknown as { c: number } | undefined)?.c ?? 0,
+      );
+      const ftsCount = Number(
+        (this.db.prepare('SELECT COUNT(*) AS c FROM chapters_fts').get() as unknown as { c: number } | undefined)?.c ?? 0,
+      );
+      if (chapCount > 0 && ftsCount === 0) {
+        this.db.exec('INSERT INTO chapters_fts (book_id, idx, title, text) SELECT book_id, idx, title, text FROM chapters');
+      }
+    } catch {
+      this.ftsAvailable = false;
+    }
   }
 
   close(): void {
@@ -600,8 +659,12 @@ export class Store {
       const insertChapter = this.db.prepare(
         'INSERT INTO chapters (book_id, idx, title, html, text, word_count) VALUES (?, ?, ?, ?, ?, ?)',
       );
+      const insertFts = this.ftsAvailable
+        ? this.db.prepare('INSERT INTO chapters_fts (book_id, idx, title, text) VALUES (?, ?, ?, ?)')
+        : null;
       input.chapters.forEach((chapter, index) => {
         insertChapter.run(input.id, index, chapter.title, chapter.html, chapter.text, chapter.wordCount);
+        insertFts?.run(input.id, index, chapter.title, chapter.text);
       });
     });
     return this.getBookDetail(input.id)!;
@@ -625,11 +688,18 @@ export class Store {
     const wordCount = chapters.reduce((sum, chapter) => sum + chapter.wordCount, 0);
     this.tx(() => {
       this.db.prepare('DELETE FROM chapters WHERE book_id = ?').run(bookId);
+      if (this.ftsAvailable) {
+        this.db.prepare('DELETE FROM chapters_fts WHERE book_id = ?').run(bookId);
+      }
       const insertChapter = this.db.prepare(
         'INSERT INTO chapters (book_id, idx, title, html, text, word_count) VALUES (?, ?, ?, ?, ?, ?)',
       );
+      const insertFts = this.ftsAvailable
+        ? this.db.prepare('INSERT INTO chapters_fts (book_id, idx, title, text) VALUES (?, ?, ?, ?)')
+        : null;
       chapters.forEach((chapter, index) => {
         insertChapter.run(bookId, index, chapter.title, chapter.html, chapter.text, chapter.wordCount);
+        insertFts?.run(bookId, index, chapter.title, chapter.text);
       });
       this.db
         .prepare('UPDATE books SET chapters_count = ?, word_count = ?, parser_version = ? WHERE id = ?')
@@ -668,6 +738,13 @@ export class Store {
         params.push(Math.min(0.99, Math.max(0.001, existing.progress >= 1 ? 0.99 : existing.progress)));
       }
     }
+    if (fields.tags !== undefined) {
+      const cleaned = Array.from(
+        new Set(fields.tags.map((t) => t.trim().slice(0, 24)).filter(Boolean)),
+      ).slice(0, 20);
+      sets.push('tags = ?');
+      params.push(JSON.stringify(cleaned));
+    }
     if (!sets.length) return existing;
     sets.push('updated_at = ?');
     params.push(now, id);
@@ -687,7 +764,20 @@ export class Store {
     const row = this.getBookRowForFiles(id);
     if (!row) return null;
     this.db.prepare('DELETE FROM books WHERE id = ?').run(id);
+    if (this.ftsAvailable) {
+      try {
+        this.db.prepare('DELETE FROM chapters_fts WHERE book_id = ?').run(id);
+      } catch {
+        // ignore
+      }
+    }
     return row;
+  }
+
+  /** Create a consistent WAL-safe hot backup of the SQLite database. */
+  createHotBackup(destPath: string): void {
+    const escaped = destPath.replace(/'/g, "''");
+    this.db.exec(`VACUUM INTO '${escaped}'`);
   }
 
   private getChapterMetas(bookId: string): ChapterMeta[] {
@@ -710,13 +800,33 @@ export class Store {
     const q = query.trim().slice(0, 100);
     if (!q) return { results: [], truncated: false, limit };
     const safeLimit = Math.min(500, Math.max(1, limit));
-    const rows = this.db
-      .prepare(
-        `SELECT idx, title, text FROM chapters
-         WHERE book_id = ? AND (instr(lower(text), lower(?)) > 0 OR instr(lower(title), lower(?)) > 0)
-         ORDER BY idx ASC LIMIT ?`,
-      )
-      .all(bookId, q, q, safeLimit + 1) as unknown as { idx: number; title: string; text: string }[];
+    let rows: { idx: number; title: string; text: string }[] = [];
+    const useFts = this.ftsAvailable && q.length >= 3;
+    if (useFts) {
+      try {
+        const ftsExpr = `"${q.replace(/"/g, '""')}"`;
+        rows = this.db
+          .prepare(
+            `SELECT c.idx, c.title, c.text
+             FROM chapters_fts f
+             JOIN chapters c ON c.book_id = f.book_id AND c.idx = f.idx
+             WHERE f.book_id = ? AND chapters_fts MATCH ?
+             ORDER BY c.idx ASC LIMIT ?`,
+          )
+          .all(bookId, ftsExpr, safeLimit + 1) as unknown as { idx: number; title: string; text: string }[];
+      } catch {
+        rows = [];
+      }
+    }
+    if (!useFts || rows.length === 0) {
+      rows = this.db
+        .prepare(
+          `SELECT idx, title, text FROM chapters
+           WHERE book_id = ? AND (instr(lower(text), lower(?)) > 0 OR instr(lower(title), lower(?)) > 0)
+           ORDER BY idx ASC LIMIT ?`,
+        )
+        .all(bookId, q, q, safeLimit + 1) as unknown as { idx: number; title: string; text: string }[];
+    }
     const truncated = rows.length > safeLimit;
     const lowerQ = q.toLowerCase();
     const results = rows.slice(0, safeLimit).map((row) => {
@@ -739,6 +849,80 @@ export class Store {
         chapterTitle: row.title,
         snippet: `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`,
         occurrences,
+        fraction: text.length ? Math.min(1, Math.max(0, at / text.length)) : 0,
+      };
+    });
+    return { results, truncated, limit: safeLimit };
+  }
+
+  /** Cross-book full-text search powered by SQLite FTS5 trigram index (with instr fallback). */
+  searchGlobal(query: string, limit = 60): { results: GlobalSearchResult[]; truncated: boolean; limit: number } {
+    const q = query.trim().slice(0, 100);
+    if (!q) return { results: [], truncated: false, limit };
+    const safeLimit = Math.min(200, Math.max(1, limit));
+    type Row = {
+      book_id: string;
+      b_title: string;
+      b_author: string;
+      b_format: BookFormat;
+      idx: number;
+      title: string;
+      text: string;
+    };
+    let rows: Row[] = [];
+    const useFts = this.ftsAvailable && q.length >= 3;
+    if (useFts) {
+      try {
+        const ftsExpr = `"${q.replace(/"/g, '""')}"`;
+        rows = this.db
+          .prepare(
+            `SELECT c.book_id, b.title AS b_title, b.author AS b_author, b.format AS b_format, c.idx, c.title, c.text
+             FROM chapters_fts f
+             JOIN chapters c ON c.book_id = f.book_id AND c.idx = f.idx
+             JOIN books b ON b.id = c.book_id
+             WHERE chapters_fts MATCH ?
+             ORDER BY b.last_read_at DESC, c.idx ASC LIMIT ?`,
+          )
+          .all(ftsExpr, safeLimit + 1) as unknown as Row[];
+      } catch {
+        rows = [];
+      }
+    }
+    if (!useFts || rows.length === 0) {
+      rows = this.db
+        .prepare(
+          `SELECT c.book_id, b.title AS b_title, b.author AS b_author, b.format AS b_format, c.idx, c.title, c.text
+           FROM chapters c
+           JOIN books b ON b.id = c.book_id
+           WHERE instr(lower(c.text), lower(?)) > 0 OR instr(lower(c.title), lower(?)) > 0
+           ORDER BY b.last_read_at DESC, c.idx ASC LIMIT ?`,
+        )
+        .all(q, q, safeLimit + 1) as unknown as Row[];
+    }
+    const truncated = rows.length > safeLimit;
+    const lowerQ = q.toLowerCase();
+    const results: GlobalSearchResult[] = rows.slice(0, safeLimit).map((row) => {
+      const text = row.text.replace(/\s+/g, ' ').trim();
+      const lowerText = text.toLowerCase();
+      let at = lowerText.indexOf(lowerQ);
+      if (at < 0) at = 0;
+      const start = Math.max(0, at - 30);
+      const end = Math.min(text.length, at + q.length + 72);
+      let occurrences = 0;
+      let pos = 0;
+      while ((pos = lowerText.indexOf(lowerQ, pos)) >= 0 && occurrences < 200) {
+        occurrences++;
+        pos += lowerQ.length;
+      }
+      return {
+        bookId: row.book_id,
+        bookTitle: row.b_title,
+        bookAuthor: row.b_author,
+        bookFormat: row.b_format,
+        chapterIndex: Number(row.idx),
+        chapterTitle: row.title,
+        snippet: `${start > 0 ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`,
+        occurrences: Math.max(1, occurrences),
         fraction: text.length ? Math.min(1, Math.max(0, at / text.length)) : 0,
       };
     });
@@ -864,24 +1048,26 @@ export class Store {
   addNote(input: Omit<Note, 'id' | 'createdAt' | 'updatedAt'>): Note {
     const id = crypto.randomUUID();
     const now = nowIso();
+    const color = input.color ?? 'amber';
     this.db
       .prepare(
-        `INSERT INTO notes (id, book_id, chapter_index, fraction, page_number, chapter_title, quote, content, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        `INSERT INTO notes (id, book_id, chapter_index, fraction, page_number, chapter_title, quote, content, color, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       )
-      .run(id, input.bookId, input.chapterIndex, input.fraction, input.pageNumber, input.chapterTitle, input.quote, input.content, now, now);
+      .run(id, input.bookId, input.chapterIndex, input.fraction, input.pageNumber, input.chapterTitle, input.quote, input.content, color, now, now);
     return this.getNote(id)!;
   }
 
-  updateNote(id: string, fields: { content?: string; quote?: string; chapterTitle?: string }): Note | null {
+  updateNote(id: string, fields: { content?: string; quote?: string; chapterTitle?: string; color?: HighlightColor }): Note | null {
     const existing = this.getNote(id);
     if (!existing) return null;
     const content = fields.content !== undefined ? fields.content : existing.content;
     const quote = fields.quote !== undefined ? fields.quote : existing.quote;
     const chapterTitle = fields.chapterTitle !== undefined ? fields.chapterTitle : existing.chapterTitle;
+    const color = fields.color !== undefined ? fields.color : (existing.color ?? 'amber');
     this.db
-      .prepare('UPDATE notes SET content = ?, quote = ?, chapter_title = ?, updated_at = ? WHERE id = ?')
-      .run(content, quote, chapterTitle, nowIso(), id);
+      .prepare('UPDATE notes SET content = ?, quote = ?, chapter_title = ?, color = ?, updated_at = ? WHERE id = ?')
+      .run(content, quote, chapterTitle, color, nowIso(), id);
     return this.getNote(id);
   }
 

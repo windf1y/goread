@@ -5,9 +5,12 @@ import {
   ArrowRight,
   Bookmark,
   BookOpen,
+  Download,
   NotebookPen,
   Quote,
+  RefreshCw,
   Search,
+  Sparkles,
   StickyNote,
   Trash2,
   X,
@@ -51,6 +54,7 @@ export function NotesPage() {
   const [query, setQuery] = useState('');
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [deletingId, setDeletingId] = useState<string | null>(null);
+  const [reviewSeed, setReviewSeed] = useState(() => Math.floor(Date.now() / 86_400_000));
 
   const bookMap = useMemo(() => new Map(books.map((book) => [book.id, book])), [books]);
 
@@ -141,11 +145,65 @@ export function NotesPage() {
     { value: 'bookmarks', label: '书签', count: bookmarks.length, icon: Bookmark },
   ];
 
+  const dailyReviewNote = useMemo(() => {
+    const pool = notes.filter((n) => n.quote.trim() || n.content.trim());
+    if (!pool.length) return null;
+    return pool[Math.abs(reviewSeed) % pool.length];
+  }, [notes, reviewSeed]);
+
   return (
     <div className="notes-page">
       <PageHeader
         title="书签与笔记"
+        actions={
+          notes.length > 0 ? (
+            <div className="notes-export-actions">
+              <a className="btn btn-secondary btn-sm" href="/api/notes/export?format=md" download>
+                <Download size={14} /> 导出 Markdown
+              </a>
+              <a className="btn btn-secondary btn-sm" href="/api/notes/export?format=json" download>
+                <Download size={14} /> JSON
+              </a>
+            </div>
+          ) : undefined
+        }
       />
+
+      {dailyReviewNote && (
+        <section className="daily-review-card" aria-label="温故知新">
+          <div className="daily-review-head">
+            <span className="daily-review-badge">
+              <Sparkles size={13} /> 温故知新
+            </span>
+            <div className="daily-review-actions">
+              {notes.length > 1 && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => setReviewSeed((s) => s + 1)}
+                >
+                  <RefreshCw size={13} /> 换一条
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                onClick={() => jumpTo({ kind: 'note', data: dailyReviewNote, createdAt: dailyReviewNote.createdAt })}
+              >
+                回到原文 <ArrowRight size={13} />
+              </button>
+            </div>
+          </div>
+          {dailyReviewNote.quote && (
+            <blockquote className="daily-review-quote">“{quoteText(dailyReviewNote.quote, 220)}”</blockquote>
+          )}
+          {dailyReviewNote.content && <p className="daily-review-note">{dailyReviewNote.content}</p>}
+          <div className="daily-review-meta">
+            <span>《{dailyReviewNote.bookTitle ?? '未命名'}》</span>
+            {dailyReviewNote.chapterTitle && <span>· {dailyReviewNote.chapterTitle}</span>}
+          </div>
+        </section>
+      )}
 
       <div className="notes-toolbar">
         <div className="notes-tabs" role="tablist" aria-label="筛选书签与笔记">

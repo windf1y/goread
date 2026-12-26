@@ -1,10 +1,13 @@
 import type {
   AuthStatus,
+  BatchBooksPayload,
   Book,
   BookDetail,
   Bookmark,
   Chapter,
   Device,
+  GlobalSearchResponse,
+  HighlightColor,
   LibraryStats,
   Note,
   PairingCodeInfo,
@@ -205,8 +208,13 @@ export const api = {
   getBook: (id: string) => apiRequest<{ book: BookDetail }>(`/api/books/${id}`),
   updateBook: (
     id: string,
-    fields: { title?: string; author?: string; description?: string; status?: Book['status'] },
+    fields: { title?: string; author?: string; description?: string; status?: Book['status']; tags?: string[] },
   ) => apiRequest<{ book: Book }>(`/api/books/${id}`, { method: 'PATCH', body: JSON.stringify(fields) }),
+  batchBooks: (payload: BatchBooksPayload) =>
+    apiRequest<{ ok: boolean; updated: Book[]; deletedIds: string[] }>('/api/books/batch', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   deleteBook: (id: string) => apiRequest<{ ok: boolean; id: string }>(`/api/books/${id}`, { method: 'DELETE' }),
   uploadCover: (id: string, file: File) => {
     const form = new FormData();
@@ -222,6 +230,22 @@ export const api = {
     apiRequest<SearchResponse>(
       `/api/books/${id}/search?q=${encodeURIComponent(query)}`,
     ),
+  searchGlobal: (query: string) =>
+    apiRequest<GlobalSearchResponse>(`/api/search?q=${encodeURIComponent(query)}`),
+  aiAssist: (payload: {
+    baseUrl: string;
+    apiKey: string;
+    model: string;
+    mode: 'recap' | 'explain' | 'ask';
+    bookId: string;
+    chapterIndex: number;
+    selection?: string;
+    question?: string;
+  }) =>
+    apiRequest<{ reply: string }>('/api/ai/assist', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   saveProgress: (id: string, payload: ProgressPayload, signal?: AbortSignal) =>
     apiRequest<{ book: Book; changed: boolean }>(`/api/books/${id}/progress`, {
       method: 'POST',
@@ -250,13 +274,14 @@ export const api = {
       chapterTitle: string;
       quote: string;
       content: string;
+      color?: HighlightColor;
     },
   ) =>
     apiRequest<{ note: Note }>(`/api/books/${bookId}/notes`, {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  updateNote: (id: string, payload: { content?: string; quote?: string }) =>
+  updateNote: (id: string, payload: { content?: string; quote?: string; color?: HighlightColor }) =>
     apiRequest<{ note: Note }>(`/api/notes/${id}`, { method: 'PATCH', body: JSON.stringify(payload) }),
   deleteNote: (id: string) => apiRequest<{ ok: boolean }>(`/api/notes/${id}`, { method: 'DELETE' }),
   getPreferences: () => apiRequest<{ preferences: Preferences }>('/api/preferences'),

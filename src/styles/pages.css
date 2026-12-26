@@ -1712,3 +1712,245 @@
     font-size: 23px;
   }
 }
+
+
+/* Tags, batch management, notes export, daily review ----------------------- */
+.shelf-head-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.shelf-tag-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+  color: var(--ink-muted);
+}
+
+.shelf-tag-chip,
+.detail-tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--ink-soft);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.shelf-tag-chip.is-active {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.shelf-batch-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 14px;
+  margin-bottom: 16px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+}
+
+.shelf-batch-left,
+.shelf-batch-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.batch-tag-input {
+  width: 140px;
+  height: 32px;
+  padding: 0 10px;
+  font-size: 13px;
+}
+
+.book-select-wrap {
+  position: relative;
+}
+
+.book-select-wrap.is-selected {
+  outline: 2px solid var(--accent);
+  border-radius: 14px;
+}
+
+.book-select-check {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  z-index: 4;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.notes-export-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.daily-review-card {
+  margin-bottom: 18px;
+  padding: 16px 18px;
+  border-radius: 14px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-2);
+}
+
+.daily-review-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.daily-review-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--accent);
+}
+
+.daily-review-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.daily-review-quote {
+  margin: 0 0 8px;
+  padding-left: 12px;
+  border-left: 3px solid var(--accent);
+  font-family: var(--font-serif);
+  font-size: 15px;
+  line-height: 1.7;
+  color: var(--ink);
+}
+
+.daily-review-note {
+  margin: 0 0 8px;
+  font-size: 13.5px;
+  line-height: 1.6;
+  color: var(--ink-soft);
+}
+
+.daily-review-meta {
+  display: flex;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.settings-segmented {
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  gap: 4px;
+}
+
+.settings-seg-btn {
+  padding: 5px 12px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--ink-soft);
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.settings-seg-btn.is-active {
+  background: var(--accent);
+  color: #fff;
+}
+
+
+/* Global cross-book full-text search modal --------------------------------- */
+.global-search-modal {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.global-search-status {
+  font-size: 12.5px;
+  color: var(--ink-muted);
+}
+
+.global-search-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 56vh;
+  overflow-y: auto;
+}
+
+.global-search-item {
+  display: block;
+  width: 100%;
+  text-align: left;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.global-search-item:hover {
+  border-color: var(--accent);
+}
+
+.global-search-item-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 13px;
+  margin-bottom: 4px;
+}
+
+.global-search-item-head span {
+  color: var(--ink-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.global-search-item p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--ink-soft);
+}
+
+
+.settings-hint {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--ink-muted);
+}

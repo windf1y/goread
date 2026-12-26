@@ -4,7 +4,10 @@ export type BookFormat = (typeof BOOK_FORMATS)[number];
 export type ReadingStatus = 'unread' | 'reading' | 'finished';
 export type ReaderTheme = 'paper' | 'sepia' | 'green' | 'night' | 'ink';
 export type ReadingMode = 'paged' | 'scroll';
+export type SyncFollowMode = 'auto' | 'prompt';
 export type FontFamilyKey = 'serif' | 'sans' | 'kai';
+export type HighlightColor = 'amber' | 'sage' | 'sky' | 'rose';
+export const HIGHLIGHT_COLORS: HighlightColor[] = ['amber', 'sage', 'sky', 'rose'];
 
 export interface Preferences {
   readerTheme: ReaderTheme;
@@ -16,6 +19,8 @@ export interface Preferences {
   readingMode: ReadingMode;
   letterSpacing: number;
   keepScreenAwake: boolean;
+  /** Whether remote reading progress jumps immediately or prompts first. */
+  syncFollowMode?: SyncFollowMode;
   /**
    * Internal palette revision. Bumping it lets existing installations migrate
    * from the old light default to the dark reading room exactly once.
@@ -33,6 +38,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   readingMode: 'paged',
   letterSpacing: 0.01,
   keepScreenAwake: true,
+  syncFollowMode: 'auto',
   themeRevision: 2,
 };
 
@@ -57,6 +63,7 @@ export interface Book {
   pdfPage: number;
   pdfPageCount: number;
   status: ReadingStatus;
+  tags?: string[];
   lastReadAt: string | null;
   addedAt: string;
   updatedAt: string;
@@ -102,6 +109,7 @@ export interface Note {
   chapterTitle: string;
   quote: string;
   content: string;
+  color?: HighlightColor;
   createdAt: string;
   updatedAt: string;
   bookTitle?: string;
@@ -151,6 +159,20 @@ export interface SearchResponse {
   limit: number;
 }
 
+export interface GlobalSearchResult extends SearchResult {
+  bookId: string;
+  bookTitle: string;
+  bookAuthor: string;
+  bookFormat: BookFormat;
+}
+
+export interface GlobalSearchResponse {
+  query: string;
+  results: GlobalSearchResult[];
+  truncated: boolean;
+  limit: number;
+}
+
 export type SyncEventType =
   | 'book.added'
   | 'book.updated'
@@ -175,6 +197,13 @@ export interface ProgressPayload {
   pageNumber?: number;
   pageCount?: number;
   finished?: boolean;
+}
+
+export interface BatchBooksPayload {
+  ids: string[];
+  action: 'delete' | 'status' | 'addTag' | 'removeTag';
+  status?: ReadingStatus;
+  tag?: string;
 }
 
 export interface ApiErrorBody {

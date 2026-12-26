@@ -4,18 +4,24 @@ import {
   ArrowRight,
   BookOpen,
   CheckCircle2,
+  CheckSquare,
   LibraryBig,
   LayoutGrid,
   List,
   RefreshCw,
   Search,
+  Square,
+  Tag,
+  Trash2,
   Upload,
   X,
 } from 'lucide-react';
-import type { Book, BookFormat, ReadingStatus } from '../../shared/types';
+import type { Book, BookFormat, GlobalSearchResult, ReadingStatus } from '../../shared/types';
 import { BOOK_FORMATS } from '../../shared/types';
+import { api } from '../api';
 import { BookCover } from '../components/BookCover';
 import { PageHeader } from '../components/Layout';
+import { Modal } from '../components/Modal';
 import { UploadModal } from '../components/UploadModal';
 import { useApp } from '../context/AppContext';
 import {
@@ -293,10 +299,19 @@ function LibrarySkeleton() {
 }
 
 export function LibraryPage() {
-  const { books, booksLoading, booksError, refreshBooks } = useApp();
+  const { books, booksLoading, booksError, refreshBooks, upsertBook, removeBook, toast } = useApp();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();
   const [uploadOpen, setUploadOpen] = useState(false);
+  const [batchMode, setBatchMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set());
+  const [batchBusy, setBatchBusy] = useState(false);
+  const [batchTagInput, setBatchTagInput] = useState('');
+  const [globalSearchOpen, setGlobalSearchOpen] = useState(false);
+  const [globalQuery, setGlobalQuery] = useState('');
+  const [globalResults, setGlobalResults] = useState<GlobalSearchResult[]>([]);
+  const [globalLoading, setGlobalLoading] = useState(false);
+  const [globalTruncated, setGlobalTruncated] = useState(false);
   const [view, setView] = useState<'grid' | 'list'>(() => {
     try {
       return localStorage.getItem(VIEW_KEY) === 'list' ? 'list' : 'grid';
@@ -309,11 +324,44 @@ export function LibraryPage() {
   const q = searchParams.get('q') ?? '';
   const status = searchParams.get('status') ?? 'all';
   const format = searchParams.get('format') ?? 'all';
+  const activeTag = searchParams.get('tag') ?? '';
   const sort = searchParams.get('sort') ?? 'recent';
 
   useEffect(() => {
     setSearchText((prev) => (prev === q ? prev : q));
   }, [q]);
+
+  useEffect(() => {
+    if (!globalSearchOpen) return;
+    const trimmed = globalQuery.trim();
+    if (!trimmed) {
+      setGlobalResults([]);
+      setGlobalTruncated(false);
+      setGlobalLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setGlobalLoading(true);
+    const timer = window.setTimeout(() => {
+      api
+        .searchGlobal(trimmed)
+        .then((res) => {
+          if (cancelled) return;
+          setGlobalResults(res.results);
+          setGlobalTruncated(res.truncated);
+        })
+        .catch(() => {
+          if (!cancelled) setGlobalResults([]);
+        })
+        .finally(() => {
+          if (!cancelled) setGlobalLoading(false);
+        });
+    }, 240);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [globalQuery, globalSearchOpen]);
 
   const setParam = (key: string, value: string, fallback?: string) => {
     const next = new URLSearchParams(searchParams);
@@ -345,28 +393,80 @@ export function LibraryPage() {
     return result;
   }, [books]);
 
+  const allTags = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const book of books) {
+      for (const tag of book.tags ?? []) {
+        map.set(tag, (map.get(tag) ?? 0) + 1);
+      }
+    }
+    return Array.from(map.entries()).sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0], 'zh-CN'));
+  }, [books]);
+
   const filteredBooks = useMemo(() => {
     const needle = q.trim().toLowerCase();
     const list = books.filter((book) => {
       if (status !== 'all' && book.status !== status) return false;
       if (format !== 'all' && book.format !== format) return false;
+      if (activeTag && !(book.tags ?? []).includes(activeTag)) return false;
       if (needle) {
-        const haystack = `${book.title} ${book.author} ${book.publisher}`.toLowerCase();
+        const haystack = `${book.title} ${book.author} ${book.publisher} ${(book.tags ?? []).join(' ')}`.toLowerCase();
         if (!haystack.includes(needle)) return false;
       }
       return true;
     });
     return sortBooks(list, sort);
-  }, [books, format, q, sort, status]);
+  }, [activeTag, books, format, q, sort, status]);
 
-  const hasFilters = Boolean(q || status !== 'all' || format !== 'all');
+  const hasFilters = Boolean(q || status !== 'all' || format !== 'all' || activeTag);
   const clearFilters = () => {
     const next = new URLSearchParams(searchParams);
     next.delete('q');
     next.delete('status');
     next.delete('format');
+    next.delete('tag');
     setSearchParams(next, { replace: true });
     setSearchText('');
+  };
+
+  const toggleSelect = (id: string) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  };
+
+  const runBatch = async (
+    action: 'delete' | 'status' | 'addTag' | 'removeTag',
+    extra: { status?: ReadingStatus; tag?: string } = {},
+  ) => {
+    const ids = Array.from(selectedIds);
+    if (!ids.length) return;
+    if (action === 'delete' && !window.confirm(`确定永久删除选中的 ${ids.length} 本书吗？此操作无法恢复。`)) {
+      return;
+    }
+    setBatchBusy(true);
+    try {
+      const res = await api.batchBooks({ ids, action, ...extra });
+      for (const b of res.updated) upsertBook(b);
+      for (const id of res.deletedIds) removeBook(id);
+      setSelectedIds(new Set());
+      if (action === 'addTag') setBatchTagInput('');
+      toast(
+        action === 'delete'
+          ? `已删除 ${res.deletedIds.length} 本书`
+          : action === 'addTag'
+            ? `已为 ${res.updated.length} 本书添加标签「${extra.tag}」`
+            : `已更新 ${res.updated.length} 本书的状态`,
+        'success',
+      );
+    } catch (err) {
+      toast(err instanceof Error ? err.message : '批量操作失败', 'error');
+    } finally {
+      setBatchBusy(false);
+    }
   };
 
   if (booksLoading && !books.length) return <LibrarySkeleton />;
@@ -414,27 +514,125 @@ export function LibraryPage() {
                 <h2 className="shelf-title">全部藏书</h2>
                 <span className="shelf-count">{hasFilters ? `${filteredBooks.length} / ${books.length}` : books.length}</span>
               </div>
-              <div className="shelf-view-toggle" role="group" aria-label="切换视图">
+              <div className="shelf-head-actions">
                 <button
                   type="button"
-                  className={cn('view-toggle-btn', view === 'grid' && 'is-active')}
-                  onClick={() => changeView('grid')}
-                  aria-label="网格视图"
-                  aria-pressed={view === 'grid'}
+                  className="btn btn-secondary btn-sm"
+                  onClick={() => {
+                    setGlobalQuery(searchText);
+                    setGlobalSearchOpen(true);
+                  }}
                 >
-                  <LayoutGrid size={17} />
+                  <Search size={15} />
+                  <span>跨书搜正文</span>
                 </button>
                 <button
                   type="button"
-                  className={cn('view-toggle-btn', view === 'list' && 'is-active')}
-                  onClick={() => changeView('list')}
-                  aria-label="列表视图"
-                  aria-pressed={view === 'list'}
+                  className={cn('btn btn-secondary btn-sm', batchMode && 'is-active')}
+                  onClick={() => {
+                    setBatchMode((prev) => !prev);
+                    setSelectedIds(new Set());
+                  }}
                 >
-                  <List size={18} />
+                  <CheckSquare size={15} />
+                  <span>{batchMode ? '退出批量' : '批量管理'}</span>
                 </button>
+                <div className="shelf-view-toggle" role="group" aria-label="切换视图">
+                  <button
+                    type="button"
+                    className={cn('view-toggle-btn', view === 'grid' && 'is-active')}
+                    onClick={() => changeView('grid')}
+                    aria-label="网格视图"
+                    aria-pressed={view === 'grid'}
+                  >
+                    <LayoutGrid size={17} />
+                  </button>
+                  <button
+                    type="button"
+                    className={cn('view-toggle-btn', view === 'list' && 'is-active')}
+                    onClick={() => changeView('list')}
+                    aria-label="列表视图"
+                    aria-pressed={view === 'list'}
+                  >
+                    <List size={18} />
+                  </button>
+                </div>
               </div>
             </div>
+
+            {allTags.length > 0 && (
+              <div className="shelf-tag-bar" role="group" aria-label="按标签筛选">
+                <Tag size={14} />
+                <button
+                  type="button"
+                  className={cn('shelf-tag-chip', !activeTag && 'is-active')}
+                  onClick={() => setParam('tag', '', '')}
+                >
+                  全部标签
+                </button>
+                {allTags.map(([tag, count]) => (
+                  <button
+                    key={tag}
+                    type="button"
+                    className={cn('shelf-tag-chip', activeTag === tag && 'is-active')}
+                    onClick={() => setParam('tag', activeTag === tag ? '' : tag, '')}
+                  >
+                    #{tag} <span>{count}</span>
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {batchMode && (
+              <div className="shelf-batch-bar">
+                <div className="shelf-batch-left">
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    onClick={() => {
+                      if (selectedIds.size === filteredBooks.length) setSelectedIds(new Set());
+                      else setSelectedIds(new Set(filteredBooks.map((b) => b.id)));
+                    }}
+                  >
+                    {selectedIds.size === filteredBooks.length && filteredBooks.length > 0 ? '取消全选' : '全选当前'}
+                  </button>
+                  <span>已选 {selectedIds.size} 本</span>
+                </div>
+                <div className="shelf-batch-right">
+                  <input
+                    className="input batch-tag-input"
+                    placeholder="输入标签名…"
+                    value={batchTagInput}
+                    onChange={(event) => setBatchTagInput(event.target.value)}
+                    maxLength={24}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={batchBusy || !selectedIds.size || !batchTagInput.trim()}
+                    onClick={() => void runBatch('addTag', { tag: batchTagInput.trim() })}
+                  >
+                    加标签
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-sm"
+                    disabled={batchBusy || !selectedIds.size}
+                    onClick={() => void runBatch('status', { status: 'finished' })}
+                  >
+                    标为已读
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost-danger btn-sm"
+                    disabled={batchBusy || !selectedIds.size}
+                    onClick={() => void runBatch('delete')}
+                  >
+                    <Trash2 size={14} /> 删除
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div className="shelf-toolbar">
               <div className="shelf-tabs" role="tablist" aria-label="按阅读状态筛选">
@@ -516,23 +714,45 @@ export function LibraryPage() {
             ) : view === 'grid' ? (
               <div className="book-grid">
                 {filteredBooks.map((book) => (
-                  <BookGridCard
-                    key={book.id}
-                    book={book}
-                    onDetail={() => navigate(`/book/${book.id}`)}
-                    onRead={() => navigate(`/read/${book.id}`)}
-                  />
+                  <div key={book.id} className={cn('book-select-wrap', batchMode && selectedIds.has(book.id) && 'is-selected')}>
+                    {batchMode && (
+                      <button
+                        type="button"
+                        className="book-select-check"
+                        onClick={() => toggleSelect(book.id)}
+                        aria-label={`选择 ${book.title}`}
+                      >
+                        {selectedIds.has(book.id) ? <CheckSquare size={18} /> : <Square size={18} />}
+                      </button>
+                    )}
+                    <BookGridCard
+                      book={book}
+                      onDetail={() => (batchMode ? toggleSelect(book.id) : navigate(`/book/${book.id}`))}
+                      onRead={() => (batchMode ? toggleSelect(book.id) : navigate(`/read/${book.id}`))}
+                    />
+                  </div>
                 ))}
               </div>
             ) : (
               <div className="book-list">
                 {filteredBooks.map((book) => (
-                  <BookListItem
-                    key={book.id}
-                    book={book}
-                    onDetail={() => navigate(`/book/${book.id}`)}
-                    onRead={() => navigate(`/read/${book.id}`)}
-                  />
+                  <div key={book.id} className={cn('book-select-wrap', batchMode && selectedIds.has(book.id) && 'is-selected')}>
+                    {batchMode && (
+                      <button
+                        type="button"
+                        className="book-select-check"
+                        onClick={() => toggleSelect(book.id)}
+                        aria-label={`选择 ${book.title}`}
+                      >
+                        {selectedIds.has(book.id) ? <CheckSquare size={18} /> : <Square size={18} />}
+                      </button>
+                    )}
+                    <BookListItem
+                      book={book}
+                      onDetail={() => (batchMode ? toggleSelect(book.id) : navigate(`/book/${book.id}`))}
+                      onRead={() => (batchMode ? toggleSelect(book.id) : navigate(`/read/${book.id}`))}
+                    />
+                  </div>
                 ))}
               </div>
             )}
@@ -545,6 +765,52 @@ export function LibraryPage() {
         onClose={() => setUploadOpen(false)}
         onOpenBook={(bookId) => navigate(`/book/${bookId}`)}
       />
+
+      <Modal open={globalSearchOpen} onClose={() => setGlobalSearchOpen(false)} title="跨书全文检索">
+        <div className="global-search-modal">
+          <div className="search-field">
+            <Search size={16} />
+            <input
+              type="search"
+              autoFocus
+              placeholder="在所有电子书正文中搜索关键词…"
+              value={globalQuery}
+              onChange={(event) => setGlobalQuery(event.target.value)}
+            />
+            {globalQuery && (
+              <button type="button" className="search-clear" onClick={() => setGlobalQuery('')} aria-label="清空">
+                <X size={14} />
+              </button>
+            )}
+          </div>
+          <div className="global-search-status">
+            {globalLoading
+              ? '正在检索全库…'
+              : globalQuery.trim()
+                ? `找到 ${globalResults.length} 处匹配${globalTruncated ? '（仅显示前 60 条，可输入更精确关键词）' : ''}`
+                : '支持在 TXT / EPUB / MOBI / AZW3 / FB2 / HTML / MD 正文中全文检索'}
+          </div>
+          <div className="global-search-list">
+            {globalResults.map((item) => (
+              <button
+                key={`${item.bookId}-${item.chapterIndex}`}
+                type="button"
+                className="global-search-item"
+                onClick={() => {
+                  setGlobalSearchOpen(false);
+                  navigate(`/read/${item.bookId}?at=${item.chapterIndex}:${item.fraction.toFixed(4)}`);
+                }}
+              >
+                <div className="global-search-item-head">
+                  <strong>《{item.bookTitle}》</strong>
+                  <span>{item.chapterTitle} · {item.occurrences} 处</span>
+                </div>
+                <p>{item.snippet}</p>
+              </button>
+            ))}
+          </div>
+        </div>
+      </Modal>
     </div>
   );
 }

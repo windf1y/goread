@@ -28,6 +28,7 @@ const context = createApp({
   clientDir,
   maxUploadMb: process.env.MAX_UPLOAD_MB ? Number(process.env.MAX_UPLOAD_MB) : 100,
   auth: authEnabled,
+  importDir: process.env.IMPORT_DIR || undefined,
 });
 
 // Let one-time chapter migrations finish before announcing the port as ready.

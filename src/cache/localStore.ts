@@ -1,4 +1,5 @@
 /** Tiny, failure-tolerant helpers around localStorage. */
+import { clearChapterCache } from './chapterCache';
 import { clearMediaCache, isCacheableImageUrl, resolveCachedImage } from './mediaCache';
 import { restoreChapterMarkup } from '../reader/chapterMarkup';
 
@@ -47,6 +48,7 @@ export async function clearLocalReadingCache(): Promise<void> {
     // Storage can be unavailable in private contexts; nothing else to clear.
   }
   await clearMediaCache();
+  await clearChapterCache();
 }
 
 /**

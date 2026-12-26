@@ -16,6 +16,7 @@ import {
 } from '../../shared/types';
 import { api, device, subscribeSync } from '../api';
 import { readLocalJson, writeLocalJson } from '../cache/localStore';
+import { evictBookChapters } from '../cache/chapterCache';
 import { evictBookMedia } from '../cache/mediaCache';
 
 const BOOKS_CACHE_KEY = 'goread.books.cache.v2';
@@ -169,6 +170,7 @@ export function AppProvider({ children }: { children: ReactNode }) {
   const removeBook = useCallback((id: string) => {
     setBooks((prev) => prev.filter((b) => b.id !== id));
     void evictBookMedia(id);
+    void evictBookChapters(id);
   }, []);
 
   const flushPreferencesRef = useRef<() => Promise<void>>(async () => undefined);

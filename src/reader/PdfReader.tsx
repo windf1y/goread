@@ -16,6 +16,7 @@ import PdfWorker from './pdfWorker?worker';
 import {
   ArrowLeft,
   Bookmark,
+  BookOpen,
   ChevronLeft,
   ChevronRight,
   CloudCheck,
@@ -26,10 +27,13 @@ import {
   Maximize2,
   Minimize2,
   Minus,
+  Moon,
   NotebookPen,
   Plus,
   RotateCcw,
   ScanText,
+  Search,
+  Sun,
   X,
 } from 'lucide-react';
 import type { Book, BookDetail, SyncEvent } from '../../shared/types';
@@ -43,7 +47,16 @@ import { useWakeLock } from './useWakeLock';
 
 pdfjsLib.GlobalWorkerOptions.workerPort = new PdfWorker();
 
-type PdfDrawer = 'outline' | 'notes' | null;
+type PdfDrawer = 'outline' | 'notes' | 'search' | null;
+type PdfTone = 'original' | 'sepia' | 'night';
+
+const PDF_TONE_KEY = 'goread.pdf.tone.v1';
+
+interface PdfSearchHit {
+  pageNumber: number;
+  snippet: string;
+  count: number;
+}
 
 interface OutlineEntry {
   title: string;
@@ -141,10 +154,26 @@ export function PdfReader({ book }: { book: BookDetail }) {
   const [containerWidth, setContainerWidth] = useState(0);
   const [containerHeight, setContainerHeight] = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [pdfTone, setPdfTone] = useState<PdfTone>(() => {
+    try {
+      const saved = localStorage.getItem(PDF_TONE_KEY);
+      if (saved === 'original' || saved === 'sepia' || saved === 'night') return saved;
+    } catch {
+      // ignore
+    }
+    return 'original';
+  });
+  const [dualPage, setDualPage] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchHits, setSearchHits] = useState<PdfSearchHit[]>([]);
+  const [searchingPdf, setSearchingPdf] = useState(false);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const canvas2Ref = useRef<HTMLCanvasElement>(null);
+  const textLayerRef = useRef<HTMLDivElement>(null);
   const canvasAreaRef = useRef<HTMLDivElement>(null);
   const pdfScrollRef = useRef<HTMLDivElement>(null);
+  const pinchStartRef = useRef<{ dist: number; scale: number } | null>(null);
   const initialSavedRef = useRef(false);
   const numPagesRef = useRef(0);
   numPagesRef.current = numPages;
@@ -263,11 +292,26 @@ export function PdfReader({ book }: { book: BookDetail }) {
     return () => observer.disconnect();
   }, [pdf]);
 
-  // Render the current page to canvas.
+  const cyclePdfTone = () => {
+    const order: PdfTone[] = ['original', 'sepia', 'night'];
+    const next = order[(order.indexOf(pdfTone) + 1) % order.length];
+    setPdfTone(next);
+    try {
+      localStorage.setItem(PDF_TONE_KEY, next);
+    } catch {
+      // ignore
+    }
+  };
+
+  const canDualPage = containerWidth >= 960;
+  const effectiveDual = dualPage && canDualPage && pageNumber < numPages;
+
+  // Render the current page (and optional spread neighbor) + selectable text layer.
   useEffect(() => {
     if (!pdf) return;
     let cancelled = false;
     let renderTask: RenderTask | null = null;
+    let renderTask2: RenderTask | null = null;
     setRendering(true);
     setRenderError(null);
     (async () => {
@@ -277,9 +321,10 @@ export function PdfReader({ book }: { book: BookDetail }) {
         const base = page.getViewport({ scale: 1 });
         const compactViewport = containerWidth < 640;
         const horizontalPadding = compactViewport ? 24 : 96;
-        let fitScale = Math.max(200, containerWidth - horizontalPadding) / base.width;
-        // On larger screens show the whole page at once; on phones fill the width
-        // so that body text stays comfortable and vertical scrolling handles length.
+        const availWidth = effectiveDual
+          ? Math.max(200, (containerWidth - horizontalPadding - 18) / 2)
+          : Math.max(200, containerWidth - horizontalPadding);
+        let fitScale = availWidth / base.width;
         if (!compactViewport && containerHeight > 0) {
           const availableHeight = Math.max(220, containerHeight - 52);
           fitScale = Math.min(fitScale, availableHeight / base.height);
@@ -303,6 +348,63 @@ export function PdfReader({ book }: { book: BookDetail }) {
           transform: [dpr, 0, 0, dpr, 0, 0],
         });
         await renderTask.promise;
+        if (cancelled) return;
+
+        // Render PDF.js TextLayer for text selection & quoting
+        const textLayer = textLayerRef.current;
+        if (textLayer) {
+          textLayer.innerHTML = '';
+          textLayer.style.width = `${Math.floor(viewport.width)}px`;
+          textLayer.style.height = `${Math.floor(viewport.height)}px`;
+          textLayer.style.setProperty('--scale-factor', String(applied));
+          try {
+            const textContent = await page.getTextContent();
+            if (!cancelled && textLayerRef.current) {
+              const renderTextLayer = (
+                pdfjsLib as unknown as {
+                  renderTextLayer?: (opts: {
+                    textContentSource: unknown;
+                    container: HTMLElement;
+                    viewport: unknown;
+                    textDivs: HTMLElement[];
+                  }) => { promise: Promise<void> };
+                }
+              ).renderTextLayer;
+              if (renderTextLayer) {
+                await renderTextLayer({
+                  textContentSource: textContent,
+                  container: textLayerRef.current,
+                  viewport,
+                  textDivs: [],
+                }).promise;
+              }
+            }
+          } catch {
+            // TextLayer is best-effort; canvas stays usable even on scanned PDFs.
+          }
+        }
+
+        // Optional right-hand page in desktop dual-page mode
+        if (effectiveDual && canvas2Ref.current && pageNumber + 1 <= numPages) {
+          const page2 = await pdf.getPage(pageNumber + 1);
+          if (!cancelled && canvas2Ref.current) {
+            const vp2 = page2.getViewport({ scale: applied });
+            const ctx2 = canvas2Ref.current.getContext('2d');
+            if (ctx2) {
+              canvas2Ref.current.width = Math.max(1, Math.floor(vp2.width * dpr));
+              canvas2Ref.current.height = Math.max(1, Math.floor(vp2.height * dpr));
+              canvas2Ref.current.style.width = `${Math.floor(vp2.width)}px`;
+              canvas2Ref.current.style.height = `${Math.floor(vp2.height)}px`;
+              renderTask2 = page2.render({
+                canvasContext: ctx2,
+                viewport: vp2,
+                transform: [dpr, 0, 0, dpr, 0, 0],
+              });
+              await renderTask2.promise;
+            }
+          }
+        }
+
         if (!cancelled) setRendering(false);
       } catch (error) {
         if (cancelled || (error as { name?: string } | null)?.name === 'RenderingCancelledException') return;
@@ -314,11 +416,66 @@ export function PdfReader({ book }: { book: BookDetail }) {
       cancelled = true;
       try {
         renderTask?.cancel();
+        renderTask2?.cancel();
       } catch {
         // ignore
       }
     };
-  }, [pdf, pageNumber, zoomMode, manualScale, containerWidth, containerHeight, renderAttempt]);
+  }, [pdf, pageNumber, numPages, zoomMode, manualScale, containerWidth, containerHeight, renderAttempt, effectiveDual]);
+
+  // In-PDF text search across pages
+  useEffect(() => {
+    if (drawer !== 'search' || !pdf) return;
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) {
+      setSearchHits([]);
+      setSearchingPdf(false);
+      return;
+    }
+    let cancelled = false;
+    setSearchingPdf(true);
+    setSearchHits([]);
+    const timer = window.setTimeout(() => {
+      void (async () => {
+        const hits: PdfSearchHit[] = [];
+        const limit = Math.min(numPages, 600);
+        for (let p = 1; p <= limit; p++) {
+          if (cancelled) return;
+          try {
+            const page = await pdf.getPage(p);
+            const tc = await page.getTextContent();
+            const full = tc.items
+              .map((item) => ('str' in item ? (item as { str: string }).str : ''))
+              .join(' ')
+              .replace(/\s+/g, ' ');
+            const lower = full.toLowerCase();
+            const firstIdx = lower.indexOf(q);
+            if (firstIdx !== -1) {
+              let count = 0;
+              let pos = 0;
+              while ((pos = lower.indexOf(q, pos)) !== -1) {
+                count += 1;
+                pos += q.length;
+              }
+              const start = Math.max(0, firstIdx - 28);
+              const end = Math.min(full.length, firstIdx + q.length + 52);
+              const snippet = `${start > 0 ? '…' : ''}${full.slice(start, end)}${end < full.length ? '…' : ''}`;
+              hits.push({ pageNumber: p, snippet, count });
+              if (!cancelled) setSearchHits([...hits]);
+              if (hits.length >= 100) break;
+            }
+          } catch {
+            // Skip unreadable page
+          }
+        }
+        if (!cancelled) setSearchingPdf(false);
+      })();
+    }, 240);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [drawer, numPages, pdf, searchQuery]);
 
   useEffect(() => {
     setPageInput(String(pageNumber));
@@ -453,7 +610,17 @@ export function PdfReader({ book }: { book: BookDetail }) {
       if (handled) event.preventDefault();
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    const onVolumeKey = (event: Event) => {
+      const dir = (event as CustomEvent<{ direction?: 'prev' | 'next' }>).detail?.direction;
+      if (!dir || drawerRef.current) return;
+      if (dir === 'next') goNext();
+      else goPrev();
+    };
+    window.addEventListener('goread:volume-key', onVolumeKey);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('goread:volume-key', onVolumeKey);
+    };
   }, [goNext, goPrev]);
 
   useEffect(() => {
@@ -525,7 +692,7 @@ export function PdfReader({ book }: { book: BookDetail }) {
     '--reader-page-width': '860px',
   } as CSSProperties;
 
-  const drawerTitle = drawer === 'outline' ? '文档目录' : '书签与笔记';
+  const drawerTitle = drawer === 'outline' ? '文档目录' : drawer === 'search' ? 'PDF 搜索' : '书签与笔记';
 
   return (
     <div className="reader-root pdf-reader" data-reader-theme={preferences.readerTheme} style={readerStyle}>
@@ -549,6 +716,15 @@ export function PdfReader({ book }: { book: BookDetail }) {
         </div>
         <div className="reader-header-right">
           <PdfSaveBadge state={syncState} />
+          <button
+            type="button"
+            className={cn('reader-icon-btn', drawer === 'search' && 'is-active')}
+            onClick={() => setDrawer((prev) => (prev === 'search' ? null : 'search'))}
+            title="搜索 PDF 文字"
+            aria-label="搜索 PDF 文字"
+          >
+            <Search size={19} />
+          </button>
           <button
             type="button"
             className={cn('reader-icon-btn', drawer === 'notes' && 'is-active')}
@@ -634,6 +810,27 @@ export function PdfReader({ book }: { book: BookDetail }) {
                   <ScanText size={15} />
                   <span>适合屏幕</span>
                 </button>
+                <span className="pdf-toolbar-divider" />
+                <button
+                  type="button"
+                  className={cn('pdf-mode-btn', pdfTone !== 'original' && 'is-active')}
+                  onClick={cyclePdfTone}
+                  title="切换 PDF 纸面色调（原色 / 暖纸 / 夜间反色）"
+                >
+                  {pdfTone === 'night' ? <Moon size={15} /> : <Sun size={15} />}
+                  <span>{pdfTone === 'original' ? '原色' : pdfTone === 'sepia' ? '暖纸' : '夜间'}</span>
+                </button>
+                {canDualPage && numPages > 1 && (
+                  <button
+                    type="button"
+                    className={cn('pdf-mode-btn', dualPage && 'is-active')}
+                    onClick={() => setDualPage((prev) => !prev)}
+                    title="切换单页 / 双页并排"
+                  >
+                    <BookOpen size={15} />
+                    <span>{dualPage ? '双页' : '单页'}</span>
+                  </button>
+                )}
               </div>
               <div className="pdf-toolbar-group pdf-toolbar-info">
                 {rendering && (
@@ -644,10 +841,45 @@ export function PdfReader({ book }: { book: BookDetail }) {
               </div>
             </div>
 
-            <div className="pdf-scroll" ref={pdfScrollRef}>
+            <div
+              className="pdf-scroll"
+              ref={pdfScrollRef}
+              onTouchStart={(event) => {
+                if (event.touches.length === 2) {
+                  const dx = event.touches[0].clientX - event.touches[1].clientX;
+                  const dy = event.touches[0].clientY - event.touches[1].clientY;
+                  pinchStartRef.current = { dist: Math.hypot(dx, dy), scale: currentScale };
+                }
+              }}
+              onTouchMove={(event) => {
+                if (event.touches.length === 2 && pinchStartRef.current && pinchStartRef.current.dist > 10) {
+                  const dx = event.touches[0].clientX - event.touches[1].clientX;
+                  const dy = event.touches[0].clientY - event.touches[1].clientY;
+                  const ratio = Math.hypot(dx, dy) / pinchStartRef.current.dist;
+                  const next = Math.min(4, Math.max(0.4, pinchStartRef.current.scale * ratio));
+                  setZoomMode('manual');
+                  setManualScale(next);
+                }
+              }}
+              onTouchEnd={() => {
+                pinchStartRef.current = null;
+              }}
+            >
               <div className="pdf-canvas-area" ref={canvasAreaRef}>
-                <div className="pdf-page-stage">
-                  <canvas ref={canvasRef} className="pdf-canvas" aria-label={`《${liveBook.title}》第 ${pageNumber} 页`} />
+                <div className={cn('pdf-spread', effectiveDual && 'is-dual', `pdf-tone-${pdfTone}`)}>
+                  <div className="pdf-page-stage">
+                    <canvas ref={canvasRef} className="pdf-canvas" aria-label={`《${liveBook.title}》第 ${pageNumber} 页`} />
+                    <div ref={textLayerRef} className="pdf-text-layer" />
+                  </div>
+                  {effectiveDual && (
+                    <div className="pdf-page-stage">
+                      <canvas
+                        ref={canvas2Ref}
+                        className="pdf-canvas"
+                        aria-label={`《${liveBook.title}》第 ${pageNumber + 1} 页`}
+                      />
+                    </div>
+                  )}
                 </div>
               </div>
             </div>
@@ -723,7 +955,58 @@ export function PdfReader({ book }: { book: BookDetail }) {
               </button>
             </div>
             <div className="reader-drawer-body">
-              {drawer === 'outline' ? (
+              {drawer === 'search' ? (
+                <div className="search-panel">
+                  <div className="search-panel-input-wrap">
+                    <Search size={16} />
+                    <input
+                      type="search"
+                      autoFocus
+                      placeholder="搜索 PDF 文本内容…"
+                      value={searchQuery}
+                      onChange={(event) => setSearchQuery(event.target.value)}
+                    />
+                    {searchQuery && (
+                      <button
+                        type="button"
+                        className="search-panel-clear"
+                        onClick={() => setSearchQuery('')}
+                        aria-label="清空"
+                      >
+                        <X size={13} />
+                      </button>
+                    )}
+                  </div>
+                  <div className="search-result-summary">
+                    {searchingPdf ? (
+                      <span>正在扫描页面… 已找到 <b>{searchHits.length}</b> 处</span>
+                    ) : searchQuery.trim() ? (
+                      <span>共找到 <b>{searchHits.length}</b> 页匹配</span>
+                    ) : (
+                      <span>输入关键词在当前 PDF 中搜索</span>
+                    )}
+                  </div>
+                  <div className="search-result-list">
+                    {searchHits.map((hit) => (
+                      <button
+                        key={hit.pageNumber}
+                        type="button"
+                        className="search-result-item"
+                        onClick={() => {
+                          navigateToPageRef.current(hit.pageNumber);
+                          setDrawer(null);
+                        }}
+                      >
+                        <div className="search-result-head">
+                          <strong>第 {hit.pageNumber} 页</strong>
+                          <span>{hit.count} 处</span>
+                        </div>
+                        <p>{hit.snippet}</p>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : drawer === 'outline' ? (
                 outline.length === 0 ? (
                   <div className="panel-empty pdf-outline-empty">
                     <div className="panel-empty-icon">

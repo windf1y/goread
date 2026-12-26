@@ -10,6 +10,7 @@ declare global {
       onAuthInvalidated?: (reason: string) => void;
       getAppVersion?: () => string;
       checkForUpdate?: () => void;
+      setScreenBrightness?: (level: number) => void;
     };
   }
 }
@@ -39,6 +40,17 @@ export function requestNativeUpdateCheck(): boolean {
   try {
     if (typeof window.GoReadAndroid?.checkForUpdate !== 'function') return false;
     window.GoReadAndroid.checkForUpdate();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function setNativeBrightness(level: number): boolean {
+  try {
+    if (typeof window.GoReadAndroid?.setScreenBrightness !== 'function') return false;
+    const clamped = Math.min(1, Math.max(0.05, level));
+    window.GoReadAndroid.setScreenBrightness(clamped);
     return true;
   } catch {
     return false;

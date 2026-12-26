@@ -7,8 +7,10 @@ import multer from 'multer';
 import {
   BOOK_FORMATS,
   DEFAULT_PREFERENCES,
+  HIGHLIGHT_COLORS,
   type AuthStatus,
   type BookFormat,
+  type HighlightColor,
   type Note,
   type PairingCodeInfo,
   type PairingStatus,
@@ -37,7 +39,10 @@ import {
 import { Store, type AuthSessionRecord, type BookRow, type BookUpdateFields } from './db';
 import { assetMimeForFile } from './parser/assets';
 import { EPUB_CONTENT_REVISION } from './parser/epub';
-import { parseBookFile, ParserError, validateFormatForFile } from './parser/index';
+import { ParserError, validateFormatForFile } from './parser/index';
+import { parseBookAsync } from './parser/workerRunner';
+import { buildOpdsAcquisitionFeed, buildOpdsRootFeed } from './opds';
+import { ImportWatcher } from './watcher';
 import {
   cleanBlock,
   cleanInline,
@@ -58,6 +63,8 @@ export interface AppOptions {
    * into trusted-LAN open mode should pass false (GOREAD_AUTH=off).
    */
   auth?: boolean;
+  /** Optional watch folder path: dropped ebook files are auto-imported. */
+  importDir?: string | null;
   /** Internal hooks used by auth tests; production uses the defaults. */
   authSessionTtlMs?: number;
   authPairingTtlMs?: number;
@@ -165,15 +172,13 @@ function parseFiniteNumber(value: unknown): number | null {
 }
 
 export function createApp(options: AppOptions): AppContext {
-  const resolved: AppContext['options'] = {
+  const resolved = {
     dataDir: path.resolve(options.dataDir),
     clientDir: options.clientDir ? path.resolve(options.clientDir) : null,
-    // Parsing a giant book can transiently use several times its size in RAM.
-    // The default is deliberately modest for low-memory self-hosted servers;
-    // operators can raise it with MAX_UPLOAD_MB when they have more headroom.
     maxUploadMb: options.maxUploadMb ?? 100,
     quiet: options.quiet ?? false,
     auth: options.auth ?? true,
+    importDir: options.importDir ? path.resolve(options.importDir) : null,
     authSessionTtlMs: options.authSessionTtlMs ?? SESSION_MAX_AGE_MS,
     authPairingTtlMs: options.authPairingTtlMs ?? PAIRING_TTL_MS,
   };
@@ -658,7 +663,7 @@ export function createApp(options: AppOptions): AppContext {
       const assetsDir = path.join(store.assetsDir, bookId);
       assetsDirForCleanup = assetsDir;
       fs.mkdirSync(assetsDir, { recursive: true });
-      const parsed = await parseBookFile({
+      const parsed = await parseBookAsync({
         tmpPath: file.path,
         format: fmt.format,
         originalName,
@@ -740,6 +745,17 @@ export function createApp(options: AppOptions): AppContext {
       }
       fields.status = body.status as ReadingStatus;
     }
+    if (body.tags !== undefined) {
+      if (!Array.isArray(body.tags)) {
+        errorResponse(res, 400, 'VALIDATION_ERROR', '标签格式不正确。');
+        return;
+      }
+      fields.tags = body.tags
+        .filter((item): item is string => typeof item === 'string')
+        .map((item) => item.trim().slice(0, 24))
+        .filter(Boolean)
+        .slice(0, 20);
+    }
     if (!Object.keys(fields).length) {
       errorResponse(res, 400, 'VALIDATION_ERROR', '没有可更新的内容。');
       return;
@@ -798,6 +814,71 @@ export function createApp(options: AppOptions): AppContext {
     safeRemove(path.join(store.assetsDir, id), store.assetsDir);
     sync.publish('book.deleted', id, deviceId(req), { bookId: id });
     res.json({ ok: true, id });
+  });
+
+  app.post('/api/books/batch', (req, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const ids = Array.isArray(body.ids)
+      ? Array.from(new Set(body.ids.filter((item): item is string => typeof item === 'string' && BOOK_ID_RE.test(item))))
+      : [];
+    const action = typeof body.action === 'string' ? body.action : '';
+    if (!ids.length) {
+      errorResponse(res, 400, 'VALIDATION_ERROR', '请先选择书籍。');
+      return;
+    }
+    if (!['delete', 'status', 'addTag', 'removeTag'].includes(action)) {
+      errorResponse(res, 400, 'VALIDATION_ERROR', '不支持的批量操作。');
+      return;
+    }
+    const updated: ReturnType<typeof store.getBook>[] = [];
+    const deletedIds: string[] = [];
+    const dev = deviceId(req);
+
+    if (action === 'delete') {
+      for (const id of ids) {
+        const row = store.deleteBookRow(id);
+        if (!row) continue;
+        safeRemove(path.join(store.filesDir, row.file_path), store.filesDir);
+        if (row.cover_path) safeRemove(path.join(store.coversDir, row.cover_path), store.coversDir);
+        safeRemove(path.join(store.assetsDir, id), store.assetsDir);
+        sync.publish('book.deleted', id, dev, { bookId: id });
+        deletedIds.push(id);
+      }
+    } else if (action === 'status') {
+      const status = typeof body.status === 'string' ? body.status : '';
+      if (!['unread', 'reading', 'finished'].includes(status)) {
+        errorResponse(res, 400, 'VALIDATION_ERROR', '阅读状态不正确。');
+        return;
+      }
+      for (const id of ids) {
+        const book = store.updateBookMetadata(id, { status: status as ReadingStatus });
+        if (book) {
+          sync.publish('book.updated', id, dev, { book });
+          updated.push(book);
+        }
+      }
+    } else {
+      const tag = typeof body.tag === 'string' ? body.tag.trim().slice(0, 24) : '';
+      if (!tag) {
+        errorResponse(res, 400, 'VALIDATION_ERROR', '标签不能为空。');
+        return;
+      }
+      for (const id of ids) {
+        const existing = store.getBook(id);
+        if (!existing) continue;
+        const currentTags = existing.tags ?? [];
+        const nextTags =
+          action === 'addTag'
+            ? Array.from(new Set([...currentTags, tag])).slice(0, 20)
+            : currentTags.filter((item) => item !== tag);
+        const book = store.updateBookMetadata(id, { tags: nextTags });
+        if (book) {
+          sync.publish('book.updated', id, dev, { book });
+          updated.push(book);
+        }
+      }
+    }
+    res.json({ ok: true, updated: updated.filter(Boolean), deletedIds });
   });
 
   app.get('/api/books/:id/cover', (req, res) => {
@@ -958,6 +1039,67 @@ export function createApp(options: AppOptions): AppContext {
     res.json({ notes: store.listNotes(bookId) });
   });
 
+  app.get('/api/notes/export', (req, res) => {
+    const bookId = typeof req.query.bookId === 'string' && BOOK_ID_RE.test(req.query.bookId) ? req.query.bookId : undefined;
+    const format = req.query.format === 'json' ? 'json' : 'md';
+    const notes = store.listNotes(bookId);
+    const bookmarks = store.listBookmarks(bookId);
+    const day = localDay();
+    if (format === 'json') {
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      res.setHeader('Content-Disposition', `attachment; filename="goread-notes-${day}.json"`);
+      res.send(JSON.stringify({ exportedAt: new Date().toISOString(), notes, bookmarks }, null, 2));
+      return;
+    }
+    const byBook = new Map<string, { title: string; notes: Note[] }>();
+    for (const note of notes) {
+      const entry = byBook.get(note.bookId) ?? { title: note.bookTitle || '未命名书籍', notes: [] };
+      entry.notes.push(note);
+      byBook.set(note.bookId, entry);
+    }
+    const lines: string[] = [`# 灯下 GoRead 笔记导出`, ``, `导出日期：${day} · 共 ${notes.length} 条笔记/高亮`, ``];
+    for (const { title, notes: list } of byBook.values()) {
+      lines.push(`## 《${title}》`, ``);
+      for (const item of list) {
+        const loc = item.bookFormat === 'pdf'
+          ? `第 ${item.pageNumber || 1} 页`
+          : item.chapterTitle || `第 ${item.chapterIndex + 1} 章`;
+        lines.push(`### ${loc}（${item.createdAt.slice(0, 10)}）`);
+        if (item.quote) {
+          lines.push(`> ${item.quote.replace(/\r?\n/g, '\n> ')}`, ``);
+        }
+        if (item.content) {
+          lines.push(item.content, ``);
+        }
+      }
+    }
+    res.setHeader('Content-Type', 'text/markdown; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="goread-notes-${day}.md"`);
+    res.send(lines.join('\n'));
+  });
+
+  app.get('/api/backup/db', (_req, res) => {
+    const day = localDay();
+    const tmpName = `backup-${crypto.randomUUID()}.db`;
+    const tmpPath = path.join(store.tmpDir, tmpName);
+    try {
+      store.createHotBackup(tmpPath);
+      res.setHeader('Content-Type', 'application/x-sqlite3');
+      res.setHeader('Content-Disposition', `attachment; filename="goread-backup-${day}.db"`);
+      const stream = fs.createReadStream(tmpPath);
+      const cleanup = () => safeRemove(tmpPath, store.tmpDir);
+      stream.on('close', cleanup);
+      stream.on('error', () => {
+        cleanup();
+        if (!res.headersSent) errorResponse(res, 500, 'BACKUP_FAILED', '导出数据库备份失败。');
+      });
+      stream.pipe(res);
+    } catch {
+      safeRemove(tmpPath, store.tmpDir);
+      errorResponse(res, 500, 'BACKUP_FAILED', '创建数据库热备份失败。');
+    }
+  });
+
   app.get('/api/books/:id/notes', (req, res) => {
     const id = String(req.params.id);
     if (!bookExistsOr404(id, res)) return;
@@ -968,13 +1110,30 @@ export function createApp(options: AppOptions): AppContext {
     const id = String(req.params.id);
     if (!bookExistsOr404(id, res)) return;
     const body = (req.body ?? {}) as Record<string, unknown>;
-    const content = requireString(body.content, '笔记内容', 5000);
     const quote = optionalString(body.quote ?? '', 1000) ?? '';
+    const rawContent = optionalString(body.content ?? '', 5000) ?? '';
+    if (!rawContent && !quote) {
+      errorResponse(res, 400, 'VALIDATION_ERROR', '笔记内容不能为空。');
+      return;
+    }
+    const colorRaw = typeof body.color === 'string' ? body.color : 'amber';
+    const color: HighlightColor = HIGHLIGHT_COLORS.includes(colorRaw as HighlightColor)
+      ? (colorRaw as HighlightColor)
+      : 'amber';
     const chapterTitle = optionalString(body.chapterTitle ?? '', 120) ?? '';
     const chapterIndex = parsePositiveInt(body.chapterIndex, 0, 0, 10_000_000);
     const fraction = Math.min(1, Math.max(0, parseFiniteNumber(body.fraction) ?? 0));
     const pageNumber = parsePositiveInt(body.pageNumber, 0, 0, 10_000_000);
-    const note = store.addNote({ bookId: id, chapterIndex, fraction, pageNumber, chapterTitle, quote, content });
+    const note = store.addNote({
+      bookId: id,
+      chapterIndex,
+      fraction,
+      pageNumber,
+      chapterTitle,
+      quote,
+      content: rawContent,
+      color,
+    });
     sync.publish('notes.updated', id, deviceId(req), { bookId: id, noteId: note.id, action: 'added' });
     res.status(201).json({ note });
   });
@@ -982,10 +1141,13 @@ export function createApp(options: AppOptions): AppContext {
   app.patch('/api/notes/:id', (req, res) => {
     const id = String(req.params.id);
     const body = (req.body ?? {}) as Record<string, unknown>;
-    const fields: { content?: string; quote?: string; chapterTitle?: string } = {};
-    if (body.content !== undefined) fields.content = requireString(body.content, '笔记内容', 5000);
+    const fields: { content?: string; quote?: string; chapterTitle?: string; color?: HighlightColor } = {};
+    if (body.content !== undefined) fields.content = optionalString(body.content, 5000) ?? '';
     if (body.quote !== undefined) fields.quote = optionalString(body.quote, 1000) ?? '';
     if (body.chapterTitle !== undefined) fields.chapterTitle = optionalString(body.chapterTitle, 120) ?? '';
+    if (body.color !== undefined && typeof body.color === 'string' && HIGHLIGHT_COLORS.includes(body.color as HighlightColor)) {
+      fields.color = body.color as HighlightColor;
+    }
     if (!Object.keys(fields).length) {
       errorResponse(res, 400, 'VALIDATION_ERROR', '没有可更新的内容。');
       return;
@@ -1007,6 +1169,180 @@ export function createApp(options: AppOptions): AppContext {
     }
     sync.publish('notes.updated', note.bookId, deviceId(req), { bookId: note.bookId, noteId: note.id, action: 'deleted' });
     res.json({ ok: true, id: note.id });
+  });
+
+  app.get('/api/search', (req, res) => {
+    const query = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    if (!query) {
+      res.json({ query: '', results: [], truncated: false, limit: 60 });
+      return;
+    }
+    const { results, truncated, limit } = store.searchGlobal(query, 60);
+    res.json({ query, results, truncated, limit });
+  });
+
+  // Optional BYOK anti-spoiler AI assistant (stateless proxy; never persists keys)
+  app.post('/api/ai/assist', async (req, res) => {
+    const body = (req.body ?? {}) as Record<string, unknown>;
+    const baseUrlRaw = typeof body.baseUrl === 'string' ? body.baseUrl.trim().replace(/\/+$/, '') : '';
+    const apiKey = typeof body.apiKey === 'string' ? body.apiKey.trim() : '';
+    const model = typeof body.model === 'string' ? body.model.trim() : '';
+    const mode = typeof body.mode === 'string' ? body.mode : 'recap';
+    const bookId = typeof body.bookId === 'string' ? body.bookId : '';
+    const chapterIndex = parsePositiveInt(body.chapterIndex, 0, 0, 10_000_000);
+    const selection = optionalString(body.selection ?? '', 1200) ?? '';
+    const question = optionalString(body.question ?? '', 800) ?? '';
+
+    if (!/^https?:\/\/[^/\s]+/i.test(baseUrlRaw)) {
+      errorResponse(res, 400, 'INVALID_AI_URL', '请填写有效的 http:// 或 https:// 接口地址。');
+      return;
+    }
+    if (!model) {
+      errorResponse(res, 400, 'INVALID_AI_MODEL', '请先在设置中填写模型名称。');
+      return;
+    }
+    if (!bookExistsOr404(bookId, res)) return;
+    const book = store.getBookDetail(bookId)!;
+
+    // Build strictly anti-spoiler context: NEVER read chapters beyond `chapterIndex`.
+    const maxChapter = Math.min(chapterIndex, Math.max(0, book.chaptersCount - 1));
+    let systemPrompt =
+      '你是“灯下”阅读器的私人伴读助手。回答简洁、准确、克制，使用中文。严禁剧透当前阅读进度之后的任何情节或结局。';
+    let userPrompt = '';
+
+    if (mode === 'explain') {
+      if (!selection) {
+        errorResponse(res, 400, 'VALIDATION_ERROR', '请先选中需要解释的文字。');
+        return;
+      }
+      userPrompt = `书籍：《${book.title}》（${book.author || '佚名'}），当前读到第 ${maxChapter + 1} 章。\n请结合语境简洁解释以下摘录（若为外文请先翻译再解释重点或典故）：\n\n「${selection}」`;
+    } else {
+      // Collect excerpts strictly from chapters 0..maxChapter (prioritizing recent chapters up to ~10,000 chars)
+      const excerpts: string[] = [];
+      let budget = 10_000;
+      for (let i = maxChapter; i >= 0 && budget > 0; i--) {
+        const ch = store.getChapter(bookId, i);
+        if (!ch) continue;
+        const clean = ch.text.replace(/\s+/g, ' ').trim();
+        const slice = clean.slice(0, Math.min(clean.length, i === maxChapter ? 3600 : 1800));
+        if (!slice) continue;
+        const entry = `【第 ${i + 1} 章：${ch.title}】\n${slice}`;
+        excerpts.unshift(entry.slice(0, budget));
+        budget -= entry.length;
+      }
+      const contextText = excerpts.join('\n\n');
+      if (mode === 'ask' && question) {
+        userPrompt = `书籍：《${book.title}》（${book.author || '佚名'}），当前仅读至第 ${maxChapter + 1} 章（严禁剧透后续内容）。\n\n已读部分摘录：\n${contextText}\n\n读者问题：${question}`;
+      } else {
+        userPrompt = `书籍：《${book.title}》（${book.author || '佚名'}），当前读至第 ${maxChapter + 1} 章。\n请严格基于以下已读章节内容，帮我做一次“防剧透前情回顾”：\n1. 核心人物与当前关系\n2. 截至目前的主线脉络\n3. 当前章节的悬念或重点\n\n已读部分摘录：\n${contextText}`;
+      }
+    }
+
+    const endpoint = baseUrlRaw.endsWith('/chat/completions') ? baseUrlRaw : `${baseUrlRaw}/chat/completions`;
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 45_000);
+    try {
+      const upstream = await fetch(endpoint, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          model,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPrompt },
+          ],
+          temperature: 0.4,
+        }),
+        signal: controller.signal,
+      });
+      const data = (await upstream.json().catch(() => ({}))) as {
+        choices?: { message?: { content?: string } }[];
+        error?: { message?: string };
+      };
+      if (!upstream.ok) {
+        errorResponse(
+          res,
+          502,
+          'AI_UPSTREAM_ERROR',
+          data.error?.message || `AI 接口返回错误（HTTP ${upstream.status}）。`,
+        );
+        return;
+      }
+      const reply = data.choices?.[0]?.message?.content?.trim() ?? '';
+      if (!reply) {
+        errorResponse(res, 502, 'AI_EMPTY_REPLY', 'AI 接口未返回有效内容。');
+        return;
+      }
+      res.json({ reply });
+    } catch (err) {
+      const aborted = err instanceof Error && err.name === 'AbortError';
+      errorResponse(res, 504, 'AI_REQUEST_FAILED', aborted ? 'AI 响应超时，请稍后重试。' : '无法连接到配置的 AI 接口。');
+    } finally {
+      clearTimeout(timer);
+    }
+  });
+
+  // OPDS 1.2 read-only catalog (supports session Cookie or HTTP Basic Auth) ---
+  async function authorizeOpds(req: Request, res: Response): Promise<boolean> {
+    if (!resolved.auth) return true;
+    const config = store.getAuthConfig();
+    if (!config) {
+      res.status(401).setHeader('WWW-Authenticate', 'Basic realm="GoRead OPDS"').send('Setup required');
+      return false;
+    }
+    if (sessionFromRequest(req)) return true;
+    const authHeader = req.header('authorization') ?? '';
+    if (authHeader.startsWith('Basic ')) {
+      try {
+        const decoded = Buffer.from(authHeader.slice(6).trim(), 'base64').toString('utf8');
+        const colon = decoded.indexOf(':');
+        const password = colon >= 0 ? decoded.slice(colon + 1) : decoded;
+        if (password && (await verifyPassword(password, config.passwordHash))) return true;
+      } catch {
+        // invalid basic header
+      }
+    }
+    res.status(401).setHeader('WWW-Authenticate', 'Basic realm="GoRead OPDS"').send('Authentication required');
+    return false;
+  }
+
+  app.get('/opds', async (req, res) => {
+    if (!(await authorizeOpds(req, res))) return;
+    res.setHeader('Content-Type', 'application/atom+xml; profile=opds-catalog; kind=navigation; charset=utf-8');
+    res.send(buildOpdsRootFeed(new Date().toISOString()));
+  });
+
+  app.get('/opds/all', async (req, res) => {
+    if (!(await authorizeOpds(req, res))) return;
+    const books = store.listBooks({ sort: 'title' });
+    res.setHeader('Content-Type', 'application/atom+xml; profile=opds-catalog; kind=acquisition; charset=utf-8');
+    res.send(buildOpdsAcquisitionFeed('urn:goread:opds:all', '全部藏书 - 灯下', '/opds/all', books, new Date().toISOString()));
+  });
+
+  app.get('/opds/recent', async (req, res) => {
+    if (!(await authorizeOpds(req, res))) return;
+    const books = store.listBooks({ sort: 'added' });
+    res.setHeader('Content-Type', 'application/atom+xml; profile=opds-catalog; kind=acquisition; charset=utf-8');
+    res.send(buildOpdsAcquisitionFeed('urn:goread:opds:recent', '最近添加 - 灯下', '/opds/recent', books, new Date().toISOString()));
+  });
+
+  app.get('/opds/search', async (req, res) => {
+    if (!(await authorizeOpds(req, res))) return;
+    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    const books = store.listBooks({ query: q, sort: 'recent' });
+    res.setHeader('Content-Type', 'application/atom+xml; profile=opds-catalog; kind=acquisition; charset=utf-8');
+    res.send(
+      buildOpdsAcquisitionFeed(
+        `urn:goread:opds:search:${encodeURIComponent(q)}`,
+        q ? `搜索「${q}」- 灯下` : '搜索 - 灯下',
+        `/opds/search?q=${encodeURIComponent(q)}`,
+        books,
+        new Date().toISOString(),
+      ),
+    );
   });
 
   // Preferences ------------------------------------------------------------------
@@ -1035,6 +1371,9 @@ export function createApp(options: AppOptions): AppContext {
     next.pageWidth = Math.round(clampNum(input.pageWidth, 520, 1100, base.pageWidth));
     next.letterSpacing = Math.round(clampNum(input.letterSpacing, 0, 0.12, base.letterSpacing) * 1000) / 1000;
     if (typeof input.keepScreenAwake === 'boolean') next.keepScreenAwake = input.keepScreenAwake;
+    if (input.syncFollowMode === 'auto' || input.syncFollowMode === 'prompt') {
+      next.syncFollowMode = input.syncFollowMode;
+    }
     return next;
   }
 
@@ -1164,13 +1503,101 @@ export function createApp(options: AppOptions): AppContext {
     errorResponse(res, 500, 'INTERNAL_ERROR', '服务器处理请求时发生了错误，请稍后重试。');
   });
 
+  let watcher: ImportWatcher | null = null;
+  if (resolved.importDir) {
+    watcher = new ImportWatcher({
+      importDir: resolved.importDir,
+      quiet: resolved.quiet,
+      onImportFile: async (sourcePath, originalName) => {
+        const rawFmt = formatFromFilename(originalName);
+        if (!rawFmt || !BOOK_FORMATS.includes(rawFmt as BookFormat)) {
+          throw new ParserError('UNSUPPORTED_FORMAT', '不支持的格式。', 415);
+        }
+        const format = rawFmt as BookFormat;
+        const ext = path.extname(originalName).replace(/^\./, '').toLowerCase() || format;
+        const stat = fs.statSync(sourcePath);
+        const formatCapMb = FORMAT_MEMORY_LIMITS_MB[format];
+        const effectiveMaxMb = formatCapMb ? Math.min(resolved.maxUploadMb, formatCapMb) : resolved.maxUploadMb;
+        if (stat.size > effectiveMaxMb * 1024 * 1024) {
+          throw new ParserError('FILE_TOO_LARGE', `超过大小上限 ${effectiveMaxMb}MB`, 413);
+        }
+        const tmpCopy = path.join(store.tmpDir, `watch-${crypto.randomUUID()}.${ext}`);
+        fs.copyFileSync(sourcePath, tmpCopy);
+        let finalFile: string | null = null;
+        let coverFile: string | null = null;
+        let assetsDirForCleanup: string | null = null;
+        try {
+          const hash = await hashFile(tmpCopy);
+          if (store.getBookByHash(hash)) return 'duplicate';
+          await validateFormatForFile(tmpCopy, format);
+          const bookId = crypto.randomUUID();
+          const assetsDir = path.join(store.assetsDir, bookId);
+          assetsDirForCleanup = assetsDir;
+          fs.mkdirSync(assetsDir, { recursive: true });
+          const parsed = await parseBookAsync({
+            tmpPath: tmpCopy,
+            format,
+            originalName,
+            bookId,
+            assetsDir,
+          });
+          const fileName = `${bookId}.${ext}`;
+          finalFile = path.join(store.filesDir, fileName);
+          fs.renameSync(tmpCopy, finalFile);
+          let coverPath: string | null = null;
+          if (parsed.cover) {
+            const coverExt = parsed.cover.ext.replace(/[^a-z0-9]/gi, '').toLowerCase() || 'jpg';
+            coverFile = path.join(store.coversDir, `${bookId}.${coverExt}`);
+            fs.writeFileSync(coverFile, parsed.cover.data);
+            coverPath = path.basename(coverFile);
+          }
+          try {
+            if (fs.existsSync(assetsDir) && fs.readdirSync(assetsDir).length === 0) fs.rmdirSync(assetsDir);
+          } catch {
+            // ignore
+          }
+          const detail = store.insertBook({
+            id: bookId,
+            title: parsed.title,
+            author: parsed.author,
+            description: parsed.description,
+            format,
+            originalName,
+            fileName,
+            fileSize: stat.size,
+            fileHash: hash,
+            coverPath,
+            publisher: parsed.publisher,
+            language: parsed.language,
+            pubDate: parsed.pubDate,
+            isbn: parsed.isbn,
+            chapters: parsed.chapters,
+            pdfPageCount: parsed.pdfPageCount ?? 0,
+            parserVersion: format === 'epub' ? EPUB_CONTENT_REVISION : 0,
+          });
+          sync.publish('book.added', bookId, null, { book: store.getBook(bookId) ?? detail });
+          return 'imported';
+        } catch (err) {
+          if (finalFile) safeRemove(finalFile, store.filesDir);
+          if (coverFile) safeRemove(coverFile, store.coversDir);
+          if (assetsDirForCleanup) safeRemove(assetsDirForCleanup, store.assetsDir);
+          throw err;
+        } finally {
+          safeRemove(tmpCopy, store.tmpDir);
+        }
+      },
+    });
+    void ready.then(() => watcher?.start());
+  }
+
   const context: AppContext = {
     app,
     store,
     sync,
-    options: resolved,
+    options: resolved as AppContext['options'],
     ready,
     close: async () => {
+      watcher?.stop();
       await ready;
       sync.close();
       store.close();

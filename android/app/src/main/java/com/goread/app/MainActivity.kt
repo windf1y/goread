@@ -16,6 +16,7 @@ import android.text.TextWatcher
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.view.Gravity
+import android.view.KeyEvent
 import android.webkit.ConsoleMessage
 import android.webkit.CookieManager
 import android.webkit.RenderProcessGoneDetail
@@ -696,6 +697,16 @@ class MainActivity : AppCompatActivity() {
                 checkForAppUpdate(force = true)
             }
         }
+
+        @JavascriptInterface
+        fun setScreenBrightness(level: Float) {
+            runOnUiThread {
+                val clamped = level.coerceIn(0.05f, 1.0f)
+                val lp = window.attributes
+                lp.screenBrightness = clamped
+                window.attributes = lp
+            }
+        }
     }
 
     // On-screen diagnostics ---------------------------------------------------------
@@ -917,6 +928,89 @@ class MainActivity : AppCompatActivity() {
     }
 
     // Lifecycle -------------------------------------------------------------------
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (webVisible && (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN || event.keyCode == KeyEvent.KEYCODE_VOLUME_UP)) {
+            val url = binding.webView.url.orEmpty()
+            if (url.contains("/read/")) {
+                if (event.action == KeyEvent.ACTION_DOWN) {
+                    val dir = if (event.keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) "next" else "prev"
+                    binding.webView.evaluateJavascript(
+                        "window.dispatchEvent(new CustomEvent('goread:volume-key',{detail:{direction:'$dir'}}));",
+                        null,
+                    )
+                }
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingShareIntent(intent)
+    }
+
+    private fun handleIncomingShareIntent(intent: Intent?) {
+        val action = intent?.action ?: return
+        if (action != Intent.ACTION_SEND && action != Intent.ACTION_VIEW) return
+        val uri: Uri = when (action) {
+            Intent.ACTION_VIEW -> intent.data ?: return
+            Intent.ACTION_SEND -> {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(Intent.EXTRA_STREAM) ?: return
+            }
+            else -> return
+        }
+        val server = currentServer ?: run {
+            Toast.makeText(this, "请先连接到灯下服务器后再导入电子书", Toast.LENGTH_LONG).show()
+            return
+        }
+        Toast.makeText(this, "正在导入分享的电子书…", Toast.LENGTH_SHORT).show()
+        lifecycleScope.launch {
+            val ok = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                uploadSharedUri(server, uri)
+            }
+            if (ok) {
+                Toast.makeText(this@MainActivity, "已导入到灯下书架", Toast.LENGTH_SHORT).show()
+                if (webVisible) binding.webView.reload()
+            } else {
+                Toast.makeText(this@MainActivity, "导入失败，请确认格式受支持且已通过校验", Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    private fun uploadSharedUri(server: String, uri: Uri): Boolean {
+        return try {
+            val name = contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "shared-book.epub"
+            val bytes = contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: return false
+            if (bytes.isEmpty()) return false
+            val boundary = "----GoReadShare${System.currentTimeMillis()}"
+            val conn = (java.net.URL("${server.trimEnd('/')}/api/books").openConnection() as java.net.HttpURLConnection).apply {
+                requestMethod = "POST"
+                doOutput = true
+                connectTimeout = 15_000
+                readTimeout = 60_000
+                setRequestProperty("Content-Type", "multipart/form-data; boundary=$boundary")
+                CookieManager.getInstance().getCookie(server)?.let { setRequestProperty("Cookie", it) }
+                currentToken?.let { setRequestProperty("Authorization", "Bearer $it") }
+            }
+            conn.outputStream.use { out ->
+                val header = "--$boundary\r\nContent-Disposition: form-data; name=\"file\"; filename=\"$name\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+                out.write(header.toByteArray(Charsets.UTF_8))
+                out.write(bytes)
+                out.write("\r\n--$boundary--\r\n".toByteArray(Charsets.UTF_8))
+            }
+            val code = conn.responseCode
+            conn.disconnect()
+            code in 200..299 || code == 409
+        } catch (_: Exception) {
+            false
+        }
+    }
 
     override fun onResume() {
         super.onResume()

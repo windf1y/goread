@@ -1,16 +1,20 @@
 import {
   ArrowDownToLine,
   BookOpen,
+  Database,
+  Download,
   Info,
   Minus,
   Plus,
   RefreshCw,
   RotateCcw,
   Smartphone,
+  Sparkles,
   SunMedium,
 } from 'lucide-react';
 import { useState } from 'react';
 import type { FontFamilyKey, ReaderTheme, ReadingMode } from '../../shared/types';
+import { readAiConfig, writeAiConfig, type AiConfig } from '../cache/aiConfig';
 import { AccountPanel } from '../components/AccountControls';
 import { PageHeader } from '../components/Layout';
 import { useApp } from '../context/AppContext';
@@ -56,6 +60,15 @@ export function SettingsPage() {
     toast,
   } = useApp();
   const [refreshing, setRefreshing] = useState(false);
+  const [aiConfig, setAiConfig] = useState<AiConfig>(() => readAiConfig());
+
+  const updateAi = (patch: Partial<AiConfig>) => {
+    setAiConfig((prev) => {
+      const next = { ...prev, ...patch };
+      writeAiConfig(next);
+      return next;
+    });
+  };
 
   const native = isNativeApp();
   const appVersion = native ? getNativeAppVersion() : null;
@@ -215,6 +228,26 @@ export function SettingsPage() {
           </div>
 
           <div className="settings-row">
+            <span className="settings-label">多端进度同步方式</span>
+            <div className="settings-segmented">
+              <button
+                type="button"
+                className={cn('settings-seg-btn', (preferences.syncFollowMode ?? 'auto') === 'auto' && 'is-active')}
+                onClick={() => updatePreferences({ syncFollowMode: 'auto' })}
+              >
+                自动跟随
+              </button>
+              <button
+                type="button"
+                className={cn('settings-seg-btn', preferences.syncFollowMode === 'prompt' && 'is-active')}
+                onClick={() => updatePreferences({ syncFollowMode: 'prompt' })}
+              >
+                先提示确认
+              </button>
+            </div>
+          </div>
+
+          <div className="settings-row">
             <span className="settings-label">
               <SunMedium size={15} />
               <span>保持屏幕常亮</span>
@@ -263,6 +296,88 @@ export function SettingsPage() {
       </section>
 
       <AccountPanel />
+
+      <section className="stats-panel app-settings-card">
+        <div className="stats-panel-head">
+          <div className="app-settings-card-title">
+            <Sparkles size={17} />
+            <h2>灯下伴读 · AI 助手（可选）</h2>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={aiConfig.enabled}
+            className={cn('settings-switch', aiConfig.enabled && 'is-on')}
+            onClick={() => updateAi({ enabled: !aiConfig.enabled })}
+          >
+            <span className="settings-switch-thumb" />
+          </button>
+        </div>
+
+        <div className="settings-rows">
+          <p className="settings-hint">
+            默认关闭，支持任意 OpenAI 兼容接口或本地 Ollama。密钥仅保存在当前浏览器本地，不会写入服务器数据库。
+          </p>
+          {aiConfig.enabled && (
+            <>
+              <div className="settings-row settings-row-block">
+                <span className="settings-label">接口地址（Base URL）</span>
+                <input
+                  className="input"
+                  value={aiConfig.baseUrl}
+                  onChange={(event) => updateAi({ baseUrl: event.target.value })}
+                  placeholder="https://api.openai.com/v1 或 http://127.0.0.1:11434/v1"
+                />
+              </div>
+              <div className="settings-row settings-row-block">
+                <span className="settings-label">模型名称</span>
+                <input
+                  className="input"
+                  value={aiConfig.model}
+                  onChange={(event) => updateAi({ model: event.target.value })}
+                  placeholder="gpt-4o-mini / qwen2.5 / deepseek-chat"
+                />
+              </div>
+              <div className="settings-row settings-row-block">
+                <span className="settings-label">API Key（本地 Ollama 可留空）</span>
+                <input
+                  className="input"
+                  type="password"
+                  value={aiConfig.apiKey}
+                  onChange={(event) => updateAi({ apiKey: event.target.value })}
+                  placeholder="sk-…"
+                />
+              </div>
+            </>
+          )}
+        </div>
+      </section>
+
+      <section className="stats-panel app-settings-card">
+        <div className="stats-panel-head">
+          <div className="app-settings-card-title">
+            <Database size={17} />
+            <h2>数据备份与导出</h2>
+          </div>
+        </div>
+
+        <div className="settings-rows">
+          <div className="settings-row">
+            <span className="settings-label">SQLite 数据库热备份（不停机）</span>
+            <a className="btn btn-secondary" href="/api/backup/db" download>
+              <Download size={15} />
+              <span>下载 .db 备份</span>
+            </a>
+          </div>
+          <div className="settings-row">
+            <span className="settings-label">导出全部笔记与高亮</span>
+            <a className="btn btn-secondary" href="/api/notes/export?format=md" download>
+              <Download size={15} />
+              <span>导出 Markdown</span>
+            </a>
+          </div>
+        </div>
+      </section>
 
       <section className="stats-panel app-settings-card">
         <div className="stats-panel-head">
